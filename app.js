@@ -1,5 +1,6 @@
 // ============================================================
 // ALEXAI MiniMart POS — Application Logic (Firebase v11 modular)
+// Multi-tenant aware (tenants/{tenantId}/...)
 // ============================================================
 
 import { auth, db, firebaseConfig } from './firebase-config.js';
@@ -31,7 +32,7 @@ import {
   Timestamp
 } from 'https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js';
 
-import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js';
 
 // ============================================================
 // GLOBAL STATE
@@ -39,6 +40,7 @@ import { initializeApp, deleteApp } from 'https://www.gstatic.com/firebasejs/11.
 const state = {
   authUser: null,            // Firebase Auth user
   profile: null,             // users/{uid} document data + uid
+  tenantId: 'tenant_1',      // active tenant scope
   products: [],              // live products array
   productsUnsub: null,       // products listener unsubscribe
   settingsUnsub: null,       // settings listener unsubscribe
@@ -67,18 +69,46 @@ const state = {
 };
 
 // ============================================================
+// TENANT / ROLE HELPERS
+// ============================================================
+function resolveTenantId(profile) {
+  const allowed = profile?.allowedTenantIds;
+  if (allowed && typeof allowed === 'object' && !Array.isArray(allowed)) {
+    if (allowed.tenant_1) return 'tenant_1';
+    const firstKey = Object.keys(allowed).find((k) => Boolean(allowed[k]));
+    if (firstKey) return firstKey;
+  }
+  if (Array.isArray(allowed) && allowed.length > 0) {
+    return allowed.includes('tenant_1') ? 'tenant_1' : allowed[0];
+  }
+  return 'tenant_1';
+}
+
+function isAdminRole(role) {
+  return role === 'admin' || role === 'platform_admin';
+}
+
+function tenantCol(name) {
+  return collection(db, 'tenants', state.tenantId, name);
+}
+
+function tenantDoc(name, id) {
+  return doc(db, 'tenants', state.tenantId, name, id);
+}
+
+// ============================================================
 // UTILITIES
 // ============================================================
 const $ = (id) => document.getElementById(id);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const NAV_ROLES = {
-  dashboard: ['admin'],
-  pos:       ['admin', 'cashier'],
-  inventory: ['admin'],
-  sales:     ['admin', 'cashier'],
-  users:     ['admin'],
-  settings:  ['admin']
+  dashboard: ['admin', 'platform_admin'],
+  pos:       ['admin', 'platform_admin', 'cashier'],
+  inventory: ['admin', 'platform_admin'],
+  sales:     ['admin', 'platform_admin', 'cashier'],
+  users:     ['admin', 'platform_admin'],
+  settings:  ['admin', 'platform_admin']
 };
 
 const VIEW_TITLES = {
@@ -176,7 +206,6 @@ function playBeep(success = true) {
   osc.start();
   osc.stop(audioCtx.currentTime + 0.12);
 }
-// Unlock audio on first user gesture
 document.addEventListener('click', ensureAudio, { once: true });
 document.addEventListener('keydown', ensureAudio, { once: true });
 
@@ -241,7 +270,6 @@ function hideLoginError() {
   $('login-error').classList.add('hidden');
 }
 
-// ---------- Login form ----------
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   hideLoginError();
@@ -262,7 +290,6 @@ $('login-form').addEventListener('submit', async (e) => {
 
   try {
     await signInWithEmailAndPassword(auth, email, password);
-    // onAuthStateChanged will handle profile loading + UI switch
   } catch (err) {
     showLoginError(authError(err.code));
     btn.disabled = false;
@@ -271,7 +298,6 @@ $('login-form').addEventListener('submit', async (e) => {
   }
 });
 
-// Toggle password visibility
 $('toggle-password-btn').addEventListener('click', () => {
   const input = $('login-password');
   const btn = $('toggle-password-btn');
@@ -284,7 +310,6 @@ $('toggle-password-btn').addEventListener('click', () => {
   }
 });
 
-// ---------- Logout ----------
 $('logout-btn').addEventListener('click', async () => {
   const ok = await showConfirm('Sign out?', 'You will need to sign in again to continue.');
   if (!ok) return;
@@ -295,19 +320,17 @@ $('logout-btn').addEventListener('click', async () => {
   }
 });
 
-// ---------- Auth state observer ----------
 onAuthStateChanged(auth, async (user) => {
   $('loading-overlay').style.display = 'none';
 
   if (!user) {
-    // Clean up listeners
     if (state.productsUnsub) { state.productsUnsub(); state.productsUnsub = null; }
     if (state.settingsUnsub) { state.settingsUnsub(); state.settingsUnsub = null; }
     state.authUser = null;
     state.profile = null;
+    state.tenantId = 'tenant_1';
     state.cart = [];
     state.products = [];
-    // Show login, hide app
     $('app-shell').style.display = 'none';
     $('login-screen').style.display = 'flex';
     $('login-btn').disabled = false;
@@ -317,7 +340,6 @@ onAuthStateChanged(auth, async (user) => {
     return;
   }
 
-  // Load user profile
   try {
     const snap = await getDoc(doc(db, 'users', user.uid));
     if (!snap.exists()) {
@@ -332,7 +354,7 @@ onAuthStateChanged(auth, async (user) => {
       showLoginError('Your account has been deactivated. Contact an administrator.');
       return;
     }
-    if (data.role !== 'admin' && data.role !== 'cashier') {
+    if (data.role !== 'admin' && data.role !== 'cashier' && data.role !== 'platform_admin') {
       await signOut(auth);
       showLoginError('Your account role is not configured correctly.');
       return;
@@ -340,24 +362,20 @@ onAuthStateChanged(auth, async (user) => {
 
     state.authUser = user;
     state.profile = { uid: user.uid, ...data };
+    state.tenantId = resolveTenantId(data);
 
-    // Update UI
     $('login-screen').style.display = 'none';
     $('app-shell').style.display = '';
     applyRoleUI();
     updateUserBadge();
 
-    // Real-time listeners
     startSettingsListener();
     startProductsListener();
 
-    // Navigate to default view
-    navigateTo(data.role === 'admin' ? 'dashboard' : 'pos');
+    navigateTo(isAdminRole(data.role) ? 'dashboard' : 'pos');
 
-    // Update topbar store name after settings load
     updateTopbarClock();
     setInterval(updateTopbarClock, 30000);
-
   } catch (err) {
     console.error(err);
     toast('Failed to load profile: ' + err.message, 'error');
@@ -367,9 +385,9 @@ onAuthStateChanged(auth, async (user) => {
 
 function updateUserBadge() {
   if (!state.profile) return;
-  $('user-name').textContent = state.profile.name || '—';
+  $('user-name').textContent = state.profile.name || state.authUser?.email || '—';
   $('user-role').textContent = state.profile.role || '—';
-  $('user-avatar').textContent = (state.profile.name || '?').trim().charAt(0).toUpperCase();
+  $('user-avatar').textContent = (state.profile.name || state.authUser?.email || '?').trim().charAt(0).toUpperCase();
 }
 
 function updateTopbarClock() {
@@ -384,6 +402,7 @@ function updateTopbarClock() {
 function applyRoleUI() {
   if (!state.profile) return;
   const role = state.profile.role;
+  const isAdmin = isAdminRole(role);
 
   $$('.nav-link').forEach(btn => {
     const nav = btn.dataset.nav;
@@ -391,10 +410,8 @@ function applyRoleUI() {
     btn.style.display = allowed.includes(role) ? '' : 'none';
   });
 
-  // Seed button only for admin (and only when products empty — handled later)
-  $('seed-products-btn').classList.toggle('hidden', role !== 'admin');
-  // Export CSV only for admin
-  $('export-csv-btn').classList.toggle('hidden', role !== 'admin');
+  $('seed-products-btn').classList.toggle('hidden', !isAdmin);
+  $('export-csv-btn').classList.toggle('hidden', !isAdmin);
 }
 
 // ============================================================
@@ -418,11 +435,9 @@ function navigateTo(view) {
 
   $('topbar-title').textContent = VIEW_TITLES[view] || 'ALEXAI MiniMart POS';
 
-  // Close mobile sidebar
   $('sidebar').classList.add('-translate-x-full');
   $('sidebar-backdrop').style.display = 'none';
 
-  // Per-view hooks
   if (view === 'dashboard')   loadDashboard();
   if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search').focus(), 60); }
   if (view === 'inventory')   renderInventory();
@@ -431,12 +446,10 @@ function navigateTo(view) {
   if (view === 'settings')    populateSettingsForm();
 }
 
-// Sidebar nav button clicks
 $$('.nav-link').forEach(btn => {
   btn.addEventListener('click', () => navigateTo(btn.dataset.nav));
 });
 
-// Mobile sidebar toggle
 $('menu-toggle-btn').addEventListener('click', () => {
   const sidebar = $('sidebar');
   const backdrop = $('sidebar-backdrop');
@@ -455,19 +468,17 @@ $('sidebar-backdrop').addEventListener('click', () => {
 });
 
 // ============================================================
-// SETTINGS LISTENER
+// SETTINGS LISTENER (Tenant-scoped)
 // ============================================================
 function startSettingsListener() {
   if (state.settingsUnsub) state.settingsUnsub();
-  const ref = doc(db, 'settings', 'store');
+  const ref = tenantDoc('settings', 'store');
   state.settingsUnsub = onSnapshot(ref, (snap) => {
     if (snap.exists()) {
       state.settings = { ...state.settings, ...snap.data() };
     }
-    // Apply to UI
     $('topbar-store-name').textContent = state.settings.storeName || 'ALEXAI MiniMart';
     $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
-    // If settings tax is enabled and user hasn't toggled, follow it
     if (state.settings.taxEnabled && !state.taxEnabled) {
       state.taxEnabled = true;
       $('tax-toggle').checked = true;
@@ -484,23 +495,20 @@ function startSettingsListener() {
 }
 
 // ============================================================
-// PRODUCTS LISTENER (Real-time)
+// PRODUCTS LISTENER (Tenant-scoped Real-time)
 // ============================================================
 function startProductsListener() {
   if (state.productsUnsub) state.productsUnsub();
-  const q = query(collection(db, 'products'), orderBy('name'));
+  const q = query(tenantCol('products'), orderBy('name'));
   state.productsUnsub = onSnapshot(q, (snapshot) => {
     state.products = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-    // Update view-specific UIs
     const posVisible = $('view-pos').style.display !== 'none';
     const invVisible = $('view-inventory').style.display !== 'none';
     if (posVisible) { renderCategoryPills(); renderProductGrid(); }
     if (invVisible) renderInventory();
-    // Show/hide seed button based on emptiness
-    if (state.profile?.role === 'admin') {
+    if (isAdminRole(state.profile?.role)) {
       $('seed-products-btn').classList.toggle('hidden', state.products.length > 0);
     }
-    // Validate cart against new stock
     if (state.cart.length > 0) validateCartAgainstStock();
   }, (err) => {
     console.error('Products listener error:', err);
@@ -573,7 +581,6 @@ function renderProductGrid() {
   });
 }
 
-// Search input → live filter
 $('pos-search').addEventListener('input', () => {
   $('pos-search-clear').classList.toggle('hidden', !$('pos-search').value);
   renderProductGrid();
@@ -585,7 +592,6 @@ $('pos-search-clear').addEventListener('click', () => {
   $('pos-search').focus();
 });
 
-// Search Enter → manual barcode add
 $('pos-search').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
@@ -599,7 +605,6 @@ $('pos-search').addEventListener('keydown', (e) => {
       renderProductGrid();
       $('pos-search').focus();
     } else {
-      // Just show filtered results
       renderProductGrid();
     }
   }
@@ -750,7 +755,6 @@ function renderCart() {
       </div>
     `).join('');
 
-    // Bind item controls
     container.querySelectorAll('.cart-item').forEach(row => {
       const pid = row.dataset.pid;
       row.querySelector('[data-action="inc"]').addEventListener('click', () => updateCartQty(pid, 1));
@@ -759,7 +763,6 @@ function renderCart() {
     });
   }
 
-  // Totals
   const { subtotal, discount, tax, total, taxRate } = calcTotals();
   $('cart-subtotal').textContent = fmtNum(subtotal);
   $('cart-discount-display').textContent = fmtNum(discount);
@@ -771,20 +774,17 @@ function renderCart() {
   $('checkout-btn').disabled = state.cart.length === 0;
 }
 
-// Discount type select
 $('discount-type').addEventListener('change', (e) => {
   state.discountType = e.target.value;
   renderCart();
 });
 $('discount-input').addEventListener('input', renderCart);
 
-// Tax toggle
 $('tax-toggle').addEventListener('change', (e) => {
   state.taxEnabled = e.target.checked;
   renderCart();
 });
 
-// Clear cart
 $('clear-cart-btn').addEventListener('click', clearCartWithConfirm);
 async function clearCartWithConfirm() {
   if (state.cart.length === 0) return;
@@ -824,20 +824,15 @@ function processBarcode(code) {
 }
 
 function handleGlobalKeydown(e) {
-  // Only active on POS view
   const posVisible = $('view-pos')?.style.display !== 'none';
   if (!posVisible) return;
 
-  // Modal guard
   if (anyModalOpen()) {
     handleModalShortcuts(e);
     return;
   }
 
-  // Shortcuts (work regardless of focus)
   if (handlePOSShortcuts(e)) return;
-
-  // Scanner capture (only when NOT typing in an input)
   if (isTypingInInput(e.target)) return;
 
   const now = Date.now();
@@ -852,7 +847,6 @@ function handleGlobalKeydown(e) {
     return;
   }
   if (e.key.length === 1) {
-    // Reset buffer if gap is too large
     if (now - state.scannerLastKey > 200) {
       state.scannerBuffer = '';
     }
@@ -935,7 +929,6 @@ function handleModalShortcuts(e) {
   }
 }
 
-// Install global listener
 document.addEventListener('keydown', handleGlobalKeydown);
 
 // ============================================================
@@ -954,7 +947,6 @@ function openPaymentModal() {
   $('amount-received').value = '';
   $('payment-change').textContent = fmtNum(0);
 
-  // Update method buttons
   $$('#payment-methods .pay-method').forEach(btn => {
     btn.classList.toggle('pay-method-selected', btn.dataset.method === 'Cash');
   });
@@ -966,7 +958,6 @@ function openPaymentModal() {
   setTimeout(() => $('amount-received').focus(), 80);
 }
 
-// Payment method selection
 $$('#payment-methods .pay-method').forEach(btn => {
   btn.addEventListener('click', () => {
     state.paymentMethod = btn.dataset.method;
@@ -978,7 +969,6 @@ $$('#payment-methods .pay-method').forEach(btn => {
       $('amount-received').focus();
       updateChangeDue();
     } else {
-      // Non-cash methods: auto-set received = total
       const { total } = calcTotals();
       $('amount-received').value = total;
       $('payment-change').textContent = fmtNum(0);
@@ -986,7 +976,6 @@ $$('#payment-methods .pay-method').forEach(btn => {
   });
 });
 
-// Amount received input
 $('amount-received').addEventListener('input', updateChangeDue);
 function updateChangeDue() {
   const { total } = calcTotals();
@@ -995,7 +984,6 @@ function updateChangeDue() {
   $('payment-change').textContent = fmtNum(change);
 }
 
-// Quick cash buttons
 $$('.quick-cash').forEach(btn => {
   btn.addEventListener('click', () => {
     const val = btn.dataset.quickCash;
@@ -1013,7 +1001,6 @@ $$('.quick-cash').forEach(btn => {
   });
 });
 
-// Payment cancel
 ['payment-cancel-btn', 'payment-cancel-x'].forEach(id => {
   $(id).addEventListener('click', () => closeModal('payment-modal'));
 });
@@ -1027,7 +1014,6 @@ function showPaymentError(msg) {
   box.classList.remove('hidden');
 }
 
-// Confirm payment
 $('payment-confirm-btn').addEventListener('click', confirmPayment);
 async function confirmPayment() {
   const { subtotal, discount, tax, total } = calcTotals();
@@ -1053,6 +1039,7 @@ async function confirmPayment() {
 
   const receiptNo = generateReceiptNo();
   const salePayload = {
+    tenantId: state.tenantId,
     receiptNo,
     items: state.cart.map(i => ({
       productId: i.productId,
@@ -1071,17 +1058,15 @@ async function confirmPayment() {
     amountReceived,
     changeDue,
     cashierUid: state.profile.uid,
-    cashierName: state.profile.name || 'Unknown'
+    cashierName: state.profile.name || state.authUser?.email || 'Unknown'
   };
 
   try {
     const saleId = await completeSaleTransaction(salePayload);
 
-    // Fetch the committed sale to get serverTimestamp
-    const snap = await getDoc(doc(db, 'sales', saleId));
+    const snap = await getDoc(tenantDoc('sales', saleId));
     state.currentReceiptSale = { id: saleId, ...snap.data() };
 
-    // Clear cart
     state.cart = [];
     $('discount-input').value = '0';
     $('tax-toggle').checked = state.settings.taxEnabled;
@@ -1105,12 +1090,11 @@ async function confirmPayment() {
 }
 
 async function completeSaleTransaction(saleData) {
-  const saleRef = doc(collection(db, 'sales'));
+  const saleRef = doc(tenantCol('sales'));
   await runTransaction(db, async (tx) => {
-    const productRefs = saleData.items.map(i => doc(db, 'products', i.productId));
+    const productRefs = saleData.items.map(i => tenantDoc('products', i.productId));
     const productSnaps = await Promise.all(productRefs.map(ref => tx.get(ref)));
 
-    // Validate stock
     productSnaps.forEach((snap, idx) => {
       const item = saleData.items[idx];
       if (!snap.exists()) {
@@ -1122,7 +1106,6 @@ async function completeSaleTransaction(saleData) {
       }
     });
 
-    // Deduct stock
     productSnaps.forEach((snap, idx) => {
       const item = saleData.items[idx];
       tx.update(productRefs[idx], {
@@ -1131,7 +1114,6 @@ async function completeSaleTransaction(saleData) {
       });
     });
 
-    // Create sale
     tx.set(saleRef, {
       ...saleData,
       createdAt: serverTimestamp()
@@ -1357,12 +1339,10 @@ $('product-form').addEventListener('submit', async (e) => {
     return;
   }
   if (data.sellingPrice < data.costPrice && data.costPrice > 0) {
-    // soft warning, but allow — some stores sell at cost
     const ok = await showConfirm('Selling price is below cost', 'Continue anyway?');
     if (!ok) return;
   }
 
-  // Duplicate barcode check
   const dup = state.products.find(p => p.barcode === data.barcode && p.id !== id);
   if (dup) {
     showProductError(`Barcode "${data.barcode}" already belongs to "${dup.name}".`);
@@ -1372,11 +1352,11 @@ $('product-form').addEventListener('submit', async (e) => {
   $('product-save-btn').disabled = true;
   try {
     if (id) {
-      await updateDoc(doc(db, 'products', id), data);
+      await updateDoc(tenantDoc('products', id), data);
       toast('Product updated.', 'success');
     } else {
       data.createdAt = serverTimestamp();
-      await addDoc(collection(db, 'products'), data);
+      await addDoc(tenantCol('products'), data);
       toast('Product added.', 'success');
     }
     closeModal('product-modal');
@@ -1400,7 +1380,7 @@ async function deleteProduct(id) {
   const ok = await showConfirm('Delete product?', `"${p.name}" will be permanently removed from inventory.`);
   if (!ok) return;
   try {
-    await deleteDoc(doc(db, 'products', id));
+    await deleteDoc(tenantDoc('products', id));
     toast('Product deleted.', 'success');
   } catch (err) {
     toast('Delete failed: ' + err.message, 'error');
@@ -1408,20 +1388,17 @@ async function deleteProduct(id) {
 }
 
 // ============================================================
-// SALES HISTORY & REPORTS
+// SALES HISTORY & REPORTS (Tenant-scoped)
 // ============================================================
 $('sales-refresh-btn').addEventListener('click', loadSales);
 $('export-csv-btn').addEventListener('click', exportSalesCsv);
 
-// Default filters to today
 function initSalesFilters() {
   const today = new Date();
   const iso = (d) => d.toISOString().slice(0, 10);
   $('sales-date-from').value = iso(today);
   $('sales-date-to').value = iso(today);
 }
-
-let salesFilterUnsub = null;
 
 async function loadSales() {
   const fromStr = $('sales-date-from').value;
@@ -1432,8 +1409,7 @@ async function loadSales() {
 
   const scopeNote = $('sales-scope-note');
   if (state.profile.role === 'cashier') {
-    scopeNote.textContent = "Showing your sales from today (cashiers see own records only).";
-    // Force today for cashiers
+    scopeNote.textContent = 'Showing your sales from today (cashiers see own records only).';
     const today = new Date().toISOString().slice(0, 10);
     $('sales-date-from').value = today;
     $('sales-date-to').value = today;
@@ -1443,7 +1419,7 @@ async function loadSales() {
 
   try {
     const q = query(
-      collection(db, 'sales'),
+      tenantCol('sales'),
       where('createdAt', '>=', Timestamp.fromDate(fromDate)),
       where('createdAt', '<=', Timestamp.fromDate(toDate)),
       orderBy('createdAt', 'desc'),
@@ -1452,18 +1428,15 @@ async function loadSales() {
     const snap = await getDocs(q);
     let sales = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-    // Cashier: own only
     if (state.profile.role === 'cashier') {
       sales = sales.filter(s => s.cashierUid === state.profile.uid);
     }
 
-    // Payment filter (client-side)
     const payFilter = $('sales-payment-filter').value;
     if (payFilter !== 'all') {
       sales = sales.filter(s => s.paymentMethod === payFilter);
     }
 
-    // Search filter (client-side)
     const searchTerm = $('sales-search').value.trim().toLowerCase();
     if (searchTerm) {
       sales = sales.filter(s =>
@@ -1486,7 +1459,6 @@ async function loadSales() {
   }
 }
 
-// Bind filter changes
 $('sales-date-from').addEventListener('change', loadSales);
 $('sales-date-to').addEventListener('change', loadSales);
 $('sales-payment-filter').addEventListener('change', loadSales);
@@ -1496,7 +1468,6 @@ function renderSalesTable(sales) {
   const tbody = $('sales-tbody');
   const empty = $('sales-empty');
 
-  // Summary
   const totalCount = sales.length;
   const totalRevenue = sales.reduce((s, x) => s + (Number(x.total) || 0), 0);
   const totalProfit = sales.reduce((s, x) => {
@@ -1543,7 +1514,7 @@ function renderSalesTable(sales) {
 
 async function reprintSale(saleId) {
   try {
-    const snap = await getDoc(doc(db, 'sales', saleId));
+    const snap = await getDoc(tenantDoc('sales', saleId));
     if (!snap.exists()) { toast('Sale not found.', 'error'); return; }
     state.currentReceiptSale = { id: snap.id, ...snap.data() };
     renderReceipt(state.currentReceiptSale);
@@ -1554,7 +1525,7 @@ async function reprintSale(saleId) {
 }
 
 function exportSalesCsv() {
-  if (state.profile.role !== 'admin') { toast('Only admins can export.', 'error'); return; }
+  if (!isAdminRole(state.profile.role)) { toast('Only admins can export.', 'error'); return; }
   const rows = state.salesCache;
   if (rows.length === 0) { toast('No sales to export.', 'info'); return; }
 
@@ -1584,7 +1555,7 @@ function exportSalesCsv() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `alexai-sales-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `alexai-sales-${state.tenantId}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -1593,7 +1564,7 @@ function exportSalesCsv() {
 }
 
 // ============================================================
-// USERS (Admin only)
+// USERS (Admin only — root users collection)
 // ============================================================
 let usersUnsub = null;
 
@@ -1624,7 +1595,7 @@ function renderUsersTable(users) {
       <td class="px-4 py-3 font-bold text-slate-800">${escapeHtml(u.name || '—')}</td>
       <td class="px-4 py-3 text-slate-600">${escapeHtml(u.email || '—')}</td>
       <td class="px-4 py-3">
-        <span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${u.role === 'admin' ? 'bg-brand-100 text-brand-700' : 'bg-slate-100 text-slate-600'}">
+        <span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${isAdminRole(u.role) ? 'bg-brand-100 text-brand-700' : 'bg-slate-100 text-slate-600'}">
           ${escapeHtml(u.role || '—')}
         </span>
       </td>
@@ -1679,7 +1650,7 @@ function openUserForm(user = null) {
   $('user-uid').value = user?.uid || '';
   $('user-name-input').value = user?.name || '';
   $('user-email-input').value = user?.email || '';
-  $('user-email-input').disabled = isEdit; // email is tied to auth account
+  $('user-email-input').disabled = isEdit;
   $('user-password-input').value = '';
   $('user-password-row').style.display = isEdit ? 'none' : '';
   $('user-role-select').value = user?.role || 'cashier';
@@ -1696,7 +1667,6 @@ $$('#user-modal [data-close-user]').forEach(el => {
   el.addEventListener('click', () => closeModal('user-modal'));
 });
 
-// Secondary auth for creating users without losing admin session
 function getSecondaryAuth() {
   if (state.secondaryAuth) return state.secondaryAuth;
   const secondaryApp = initializeApp(firebaseConfig, 'ALEXAI-Secondary');
@@ -1730,11 +1700,9 @@ $('user-form').addEventListener('submit', async (e) => {
   $('user-save-btn').disabled = true;
   try {
     if (uid) {
-      // Edit — update profile doc only
       await updateDoc(doc(db, 'users', uid), { name, role, active });
       toast('User updated.', 'success');
     } else {
-      // Create new auth account on secondary app
       let newUid;
       try {
         newUid = await createAuthUser(email, password);
@@ -1746,7 +1714,11 @@ $('user-form').addEventListener('submit', async (e) => {
         throw err;
       }
       await setDoc(doc(db, 'users', newUid), {
-        name, email, role, active,
+        name,
+        email,
+        role,
+        active,
+        allowedTenantIds: { [state.tenantId]: true },
         createdAt: serverTimestamp()
       });
       toast('User created.', 'success');
@@ -1767,7 +1739,7 @@ function showUserError(msg) {
 }
 
 // ============================================================
-// SETTINGS (Admin)
+// SETTINGS (Admin — Tenant-scoped)
 // ============================================================
 function populateSettingsForm() {
   const s = state.settings;
@@ -1796,7 +1768,7 @@ $('settings-form').addEventListener('submit', async (e) => {
 
   $('settings-save-btn').disabled = true;
   try {
-    await setDoc(doc(db, 'settings', 'store'), data, { merge: true });
+    await setDoc(tenantDoc('settings', 'store'), data, { merge: true });
     $('settings-saved-note').classList.remove('hidden');
     toast('Settings saved.', 'success');
     setTimeout(() => $('settings-saved-note').classList.add('hidden'), 2500);
@@ -1808,28 +1780,25 @@ $('settings-form').addEventListener('submit', async (e) => {
 });
 
 // ============================================================
-// DASHBOARD
+// DASHBOARD (Tenant-scoped)
 // ============================================================
 $('dashboard-refresh-btn').addEventListener('click', loadDashboard);
 
 async function loadDashboard() {
-  if (state.profile.role !== 'admin') return;
+  if (!isAdminRole(state.profile.role)) return;
 
-  // Date header
   $('dashboard-date').textContent = new Date().toLocaleDateString('en-US', {
     weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
   });
 
-  // Low stock count (from live products)
   const lowStock = state.products.filter(p => (p.stock || 0) <= (p.lowStockThreshold || 10));
   $('kpi-lowstock').textContent = fmtNum(lowStock.length);
 
-  // Fetch today's sales
   try {
     const from = Timestamp.fromDate(startOfDay());
     const to = Timestamp.fromDate(endOfDay());
     const q = query(
-      collection(db, 'sales'),
+      tenantCol('sales'),
       where('createdAt', '>=', from),
       where('createdAt', '<=', to),
       orderBy('createdAt', 'desc')
@@ -1837,7 +1806,6 @@ async function loadDashboard() {
     const snap = await getDocs(q);
     const sales = snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
-    // KPIs
     const totalSales = sales.reduce((s, x) => s + (Number(x.total) || 0), 0);
     let profit = 0;
     sales.forEach(s => {
@@ -1850,7 +1818,6 @@ async function loadDashboard() {
     $('kpi-orders').textContent = fmtNum(sales.length);
     $('kpi-profit').textContent = fmtMoney(profit);
 
-    // Top selling products
     const productSales = {};
     sales.forEach(s => {
       (s.items || []).forEach(it => {
@@ -1881,7 +1848,6 @@ async function loadDashboard() {
       `).join('');
     }
 
-    // Recent transactions
     const recent = sales.slice(0, 10);
     const recentList = $('recent-sales-list');
     if (recent.length === 0) {
@@ -1903,7 +1869,6 @@ async function loadDashboard() {
         btn.addEventListener('click', () => reprintSale(btn.dataset.id));
       });
     }
-
   } catch (err) {
     console.error(err);
     if (err.code === 'failed-precondition') {
@@ -1915,7 +1880,7 @@ async function loadDashboard() {
 }
 
 // ============================================================
-// SEED SAMPLE PRODUCTS (Admin)
+// SEED SAMPLE PRODUCTS (Admin — Tenant-scoped)
 // ============================================================
 const SAMPLE_PRODUCTS = [
   { barcode: '8850001', name: 'Shwe Taung Drinking Water 500ml', category: 'Drinks',    costPrice: 250,   sellingPrice: 400,   stock: 120, lowStockThreshold: 20, unit: 'bottle' },
@@ -1935,7 +1900,7 @@ const SAMPLE_PRODUCTS = [
 $('seed-products-btn').addEventListener('click', seedProducts);
 
 async function seedProducts() {
-  if (state.profile?.role !== 'admin') return;
+  if (!isAdminRole(state.profile?.role)) return;
   if (state.products.length > 0) {
     toast('Products already exist. Seeding skipped.', 'info');
     return;
@@ -1946,7 +1911,7 @@ async function seedProducts() {
   $('seed-products-btn').disabled = true;
   try {
     for (const p of SAMPLE_PRODUCTS) {
-      await addDoc(collection(db, 'products'), {
+      await addDoc(tenantCol('products'), {
         ...p,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()

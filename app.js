@@ -124,13 +124,19 @@ function fmtNum(n) {
   return (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
 function fmtMoney(n) {
-  return `${state.settings.currency \vert{}\vert{} 'Ks'}${fmtNum(n)}`;
+  return `${state.settings.currency || 'Ks'} ${fmtNum(n)}`;
 }
 function fmtDateTime(ts) {
   if (!ts) return '—';
   const d = ts.toDate ? ts.toDate() : new Date(ts);
   const pad = (x) => String(x).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}${pad(d.getHours())}:${pad(d.getMinutes())}`; } function fmtDate(ts) { if (!ts) return '—'; const d = ts.toDate ? ts.toDate() : new Date(ts); const pad = (x) => String(x).padStart(2, '0'); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fmtDate(ts) {
+  if (!ts) return '—';
+  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({
@@ -160,7 +166,13 @@ function debounce(fn, ms = 200) {
 function toast(message, type = 'info', duration = 2500) {
   const container = $('toast-container');
   const el = document.createElement('div');
-  el.className = `toast-${type}`; const icon = type === 'success' ? '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>' : type === 'error' ? '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>' : '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z"/></svg>'; el.innerHTML = `${icon}<span class="flex-1">${escapeHtml(message)}</span>`;
+  el.className = `toast-${type}`;
+  const icon = type === 'success'
+    ? '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>'
+    : type === 'error'
+      ? '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>'
+      : '<svg class="h-5 w-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Z"/></svg>';
+  el.innerHTML = `${icon}<span class="flex-1">${escapeHtml(message)}</span>`;
   container.appendChild(el);
   setTimeout(() => {
     el.classList.add('toast-exit');
@@ -414,7 +426,59 @@ function navigateTo(view) {
   }
 
   $$('.view').forEach(v => v.style.display = 'none');
-  const target = $(`view-${view}`); if (target) target.style.display = '';  $$('.nav-link').forEach(btn => { btn.classList.toggle('nav-link-active', btn.dataset.nav === view); });  $('topbar-title').textContent = VIEW_TITLES[view] \vert{}\vert{} 'ALEXAI MiniMart POS';  $('sidebar').classList.add('-translate-x-full'); $('sidebar-backdrop').style.display = 'none';  if (view === 'dashboard')   loadDashboard(); if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search').focus(), 60); } if (view === 'inventory')   renderInventory(); if (view === 'sales')       { initSalesFilters(); loadSales(); } if (view === 'users')       loadUsers(); if (view === 'settings')    populateSettingsForm(); }  $$('.nav-link').forEach(btn => { btn.addEventListener('click', () => navigateTo(btn.dataset.nav)); });  $('menu-toggle-btn').addEventListener('click', () => { const sidebar = $('sidebar'); const backdrop = $('sidebar-backdrop'); const isOpen = !sidebar.classList.contains('-translate-x-full'); if (isOpen) { sidebar.classList.add('-translate-x-full'); backdrop.style.display = 'none'; } else { sidebar.classList.remove('-translate-x-full'); backdrop.style.display = ''; } }); $('sidebar-backdrop').addEventListener('click', () => { $('sidebar').classList.add('-translate-x-full'); $('sidebar-backdrop').style.display = 'none'; });  // ============================================================ // SETTINGS LISTENER (Tenant-scoped) // ============================================================ function startSettingsListener() { if (state.settingsUnsub) state.settingsUnsub(); const ref = tenantDoc('settings', 'store'); state.settingsUnsub = onSnapshot(ref, (snap) => { if (snap.exists()) { state.settings = { ...state.settings, ...snap.data() }; } $('topbar-store-name').textContent = state.settings.storeName \vert{}\vert{} 'ALEXAI MiniMart'; $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
+  const target = $(`view-${view}`);
+  if (target) target.style.display = '';
+
+  $$('.nav-link').forEach(btn => {
+    btn.classList.toggle('nav-link-active', btn.dataset.nav === view);
+  });
+
+  $('topbar-title').textContent = VIEW_TITLES[view] || 'ALEXAI MiniMart POS';
+
+  $('sidebar').classList.add('-translate-x-full');
+  $('sidebar-backdrop').style.display = 'none';
+
+  if (view === 'dashboard')   loadDashboard();
+  if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search').focus(), 60); }
+  if (view === 'inventory')   renderInventory();
+  if (view === 'sales')       { initSalesFilters(); loadSales(); }
+  if (view === 'users')       loadUsers();
+  if (view === 'settings')    populateSettingsForm();
+}
+
+$$('.nav-link').forEach(btn => {
+  btn.addEventListener('click', () => navigateTo(btn.dataset.nav));
+});
+
+$('menu-toggle-btn').addEventListener('click', () => {
+  const sidebar = $('sidebar');
+  const backdrop = $('sidebar-backdrop');
+  const isOpen = !sidebar.classList.contains('-translate-x-full');
+  if (isOpen) {
+    sidebar.classList.add('-translate-x-full');
+    backdrop.style.display = 'none';
+  } else {
+    sidebar.classList.remove('-translate-x-full');
+    backdrop.style.display = '';
+  }
+});
+$('sidebar-backdrop').addEventListener('click', () => {
+  $('sidebar').classList.add('-translate-x-full');
+  $('sidebar-backdrop').style.display = 'none';
+});
+
+// ============================================================
+// SETTINGS LISTENER (Tenant-scoped)
+// ============================================================
+function startSettingsListener() {
+  if (state.settingsUnsub) state.settingsUnsub();
+  const ref = tenantDoc('settings', 'store');
+  state.settingsUnsub = onSnapshot(ref, (snap) => {
+    if (snap.exists()) {
+      state.settings = { ...state.settings, ...snap.data() };
+    }
+    $('topbar-store-name').textContent = state.settings.storeName || 'ALEXAI MiniMart';
+    $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
     if (state.settings.taxEnabled && !state.taxEnabled) {
       state.taxEnabled = true;
       $('tax-toggle').checked = true;
@@ -564,7 +628,7 @@ function addToCart(product, silent = false) {
   const existing = state.cart.find(i => i.productId === product.id);
   if (existing) {
     if (existing.qty + 1 > stock) {
-      toast(`Only ${stock} ${product.unit \vert{}\vert{} 'pcs'} of "${product.name}" in stock.`, 'error');
+      toast(`Only ${stock} ${product.unit || 'pcs'} of "${product.name}" in stock.`, 'error');
       playBeep(false);
       return;
     }
@@ -596,7 +660,7 @@ function updateCartQty(productId, delta) {
   if (newQty <= 0) {
     state.cart = state.cart.filter(i => i.productId !== productId);
   } else if (newQty > stock) {
-    toast(`Only ${stock}${item.unit} in stock.`, 'error');
+    toast(`Only ${stock} ${item.unit} in stock.`, 'error');
     return;
   } else {
     item.qty = newQty;
@@ -671,7 +735,7 @@ function renderCart() {
       <div class="cart-item" data-pid="${item.productId}">
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-bold text-slate-800">${escapeHtml(item.name)}</p>
-          <p class="text-xs text-slate-500">${fmtMoney(item.unitPrice)} × ${item.qty}${escapeHtml(item.unit)}</p>
+          <p class="text-xs text-slate-500">${fmtMoney(item.unitPrice)} × ${item.qty} ${escapeHtml(item.unit)}</p>
         </div>
         <div class="flex items-center gap-1">
           <button data-action="dec" class="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 transition hover:bg-slate-100">
@@ -745,7 +809,12 @@ function isTypingInInput(el) {
 function processBarcode(code) {
   const product = state.products.find(p => (p.barcode || '') === code);
   if (!product) {
-    toast(`No product for barcode: ${code}`, 'error'); playBeep(false); return; } if ((product.stock \vert{}\vert{} 0) <= 0) { toast(`"${product.name}" is out of stock.`, 'error');
+    toast(`No product for barcode: ${code}`, 'error');
+    playBeep(false);
+    return;
+  }
+  if ((product.stock || 0) <= 0) {
+    toast(`"${product.name}" is out of stock.`, 'error');
     playBeep(false);
     return;
   }
@@ -1033,7 +1102,7 @@ async function completeSaleTransaction(saleData) {
       }
       const stock = snap.data().stock || 0;
       if (stock < item.qty) {
-        throw new Error(`Insufficient stock for "${item.name}" (have ${stock}, need${item.qty}).`);
+        throw new Error(`Insufficient stock for "${item.name}" (have ${stock}, need ${item.qty}).`);
       }
     });
 
@@ -1065,7 +1134,7 @@ function renderReceipt(sale) {
     <tr>
       <td style="width:60%">
         <div class="r-bold">${escapeHtml(it.name)}</div>
-        <div style="font-size:10px;color:#333">${it.qty} ${escapeHtml(it.unit \vert{}\vert{} 'pcs')} ×${fmtNum(it.unitPrice)}</div>
+        <div style="font-size:10px;color:#333">${it.qty} ${escapeHtml(it.unit || 'pcs')} × ${fmtNum(it.unitPrice)}</div>
       </td>
       <td class="r-right r-bold" style="vertical-align:middle">${fmtNum(it.subtotal)}</td>
     </tr>
@@ -1073,7 +1142,8 @@ function renderReceipt(sale) {
 
   container.innerHTML = `
     <div class="r-center">
-      <h2>${escapeHtml(s.storeName \vert{}\vert{} 'ALEXAI MiniMart')}</h2>${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}
+      <h2>${escapeHtml(s.storeName || 'ALEXAI MiniMart')}</h2>
+      ${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}
       ${s.phone ? `<p style="font-size:10px">Tel: ${escapeHtml(s.phone)}</p>` : ''}
     </div>
     <hr/>
@@ -1091,10 +1161,11 @@ function renderReceipt(sale) {
     </table>
     <hr/>
     <div style="font-size:11px">
-      <div style="display:flex;justify-content:space-between"><span>Subtotal</span><span>${fmtNum(sale.subtotal)}</span></div>${sale.discount > 0 ? `<div style="display:flex;justify-content:space-between"><span>Discount</span><span>-${fmtNum(sale.discount)}</span></div>` : ''}
+      <div style="display:flex;justify-content:space-between"><span>Subtotal</span><span>${fmtNum(sale.subtotal)}</span></div>
+      ${sale.discount > 0 ? `<div style="display:flex;justify-content:space-between"><span>Discount</span><span>-${fmtNum(sale.discount)}</span></div>` : ''}
       ${sale.tax > 0 ? `<div style="display:flex;justify-content:space-between"><span>Tax</span><span>${fmtNum(sale.tax)}</span></div>` : ''}
       <div style="display:flex;justify-content:space-between;font-weight:800;font-size:14px;margin-top:4px;border-top:1px dashed #000;padding-top:4px">
-        <span>TOTAL</span><span>${s.currency \vert{}\vert{} 'Ks'}${fmtNum(sale.total)}</span>
+        <span>TOTAL</span><span>${s.currency || 'Ks'} ${fmtNum(sale.total)}</span>
       </div>
       <div style="display:flex;justify-content:space-between;margin-top:4px"><span>Payment</span><span>${escapeHtml(sale.paymentMethod || '—')}</span></div>
       <div style="display:flex;justify-content:space-between"><span>Received</span><span>${fmtNum(sale.amountReceived)}</span></div>
@@ -1192,7 +1263,8 @@ function renderInventory() {
       <tr class="${low ? 'bg-amber-50' : ''}">
         <td class="px-4 py-3 font-mono text-xs text-slate-600">${escapeHtml(p.barcode || '—')}</td>
         <td class="px-4 py-3">
-          <p class="font-bold text-slate-800">${escapeHtml(p.name \vert{}\vert{} '—')}</p>${low ? '<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">Low Stock</span>' : ''}
+          <p class="font-bold text-slate-800">${escapeHtml(p.name || '—')}</p>
+          ${low ? '<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">Low Stock</span>' : ''}
         </td>
         <td class="px-4 py-3 text-slate-600">${escapeHtml(p.category || '—')}</td>
         <td class="px-4 py-3 text-right tabular-nums text-slate-600">${fmtNum(p.costPrice)}</td>
@@ -1273,7 +1345,39 @@ $('product-form').addEventListener('submit', async (e) => {
 
   const dup = state.products.find(p => p.barcode === data.barcode && p.id !== id);
   if (dup) {
-    showProductError(`Barcode "${data.barcode}" already belongs to "${dup.name}".`); return; }  $('product-save-btn').disabled = true; try { if (id) { await updateDoc(tenantDoc('products', id), data); toast('Product updated.', 'success'); } else { data.createdAt = serverTimestamp(); await addDoc(tenantCol('products'), data); toast('Product added.', 'success'); } closeModal('product-modal'); } catch (err) { console.error(err); showProductError(err.message \vert{}\vert{} 'Save failed.'); } finally { $('product-save-btn').disabled = false; } });  function showProductError(msg) { const box = $('product-error'); box.textContent = msg; box.classList.remove('hidden'); }  async function deleteProduct(id) { const p = state.products.find(x => x.id === id); if (!p) return; const ok = await showConfirm('Delete product?', `"${p.name}" will be permanently removed from inventory.`);
+    showProductError(`Barcode "${data.barcode}" already belongs to "${dup.name}".`);
+    return;
+  }
+
+  $('product-save-btn').disabled = true;
+  try {
+    if (id) {
+      await updateDoc(tenantDoc('products', id), data);
+      toast('Product updated.', 'success');
+    } else {
+      data.createdAt = serverTimestamp();
+      await addDoc(tenantCol('products'), data);
+      toast('Product added.', 'success');
+    }
+    closeModal('product-modal');
+  } catch (err) {
+    console.error(err);
+    showProductError(err.message || 'Save failed.');
+  } finally {
+    $('product-save-btn').disabled = false;
+  }
+});
+
+function showProductError(msg) {
+  const box = $('product-error');
+  box.textContent = msg;
+  box.classList.remove('hidden');
+}
+
+async function deleteProduct(id) {
+  const p = state.products.find(x => x.id === id);
+  if (!p) return;
+  const ok = await showConfirm('Delete product?', `"${p.name}" will be permanently removed from inventory.`);
   if (!ok) return;
   try {
     await deleteDoc(tenantDoc('products', id));
@@ -1292,11 +1396,28 @@ $('export-csv-btn').addEventListener('click', exportSalesCsv);
 function initSalesFilters() {
   const now = new Date();
   const pad = (n) => String(n).padStart(2, '0');
-  const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`; $('sales-date-from').value = localIso; $('sales-date-to').value = localIso; }  async function loadSales() { const fromStr = $('sales-date-from').value; const toStr = $('sales-date-to').value;  const fromDate = fromStr ? startOfDay(new Date(fromStr)) : startOfDay(new Date()); const toDate = toStr ? endOfDay(new Date(toStr)) : endOfDay(new Date());  const scopeNote = $('sales-scope-note'); if (state.profile.role === 'cashier') { scopeNote.textContent = 'Showing your sales from today (cashiers see own records only).'; const now = new Date(); const pad = (n) => String(n).padStart(2, '0'); const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  $('sales-date-from').value = localIso;
+  $('sales-date-to').value = localIso;
+}
+
+async function loadSales() {
+  const fromStr = $('sales-date-from').value;
+  const toStr = $('sales-date-to').value;
+
+  const fromDate = fromStr ? startOfDay(new Date(fromStr)) : startOfDay(new Date());
+  const toDate = toStr ? endOfDay(new Date(toStr)) : endOfDay(new Date());
+
+  const scopeNote = $('sales-scope-note');
+  if (state.profile.role === 'cashier') {
+    scopeNote.textContent = 'Showing your sales from today (cashiers see own records only).';
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     $('sales-date-from').value = localIso;
     $('sales-date-to').value = localIso;
   } else {
-    scopeNote.textContent = `Showing sales from ${fmtDate(fromDate)} to${fmtDate(toDate)}.`;
+    scopeNote.textContent = `Showing sales from ${fmtDate(fromDate)} to ${fmtDate(toDate)}.`;
   }
 
   try {
@@ -1725,4 +1846,100 @@ async function loadDashboard() {
             <p class="truncate text-sm font-bold text-slate-800">${escapeHtml(p.name)}</p>
             <p class="text-xs text-slate-500">${fmtNum(p.qty)} sold</p>
           </div>
-          <p class="shrink-0 text-sm font-extrabold tabular-nums text-emerald-
+          <p class="shrink-0 text-sm font-extrabold tabular-nums text-emerald-600">${fmtMoney(p.revenue)}</p>
+        </div>
+      `).join('');
+    }
+
+    const recent = sales.slice(0, 10);
+    const recentList = $('recent-sales-list');
+    if (recent.length === 0) {
+      recentList.innerHTML = '<div class="p-6 text-center text-sm text-slate-400">No transactions yet.</div>';
+    } else {
+      recentList.innerHTML = recent.map(s => `
+        <button data-id="${s.id}" class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-slate-50">
+          <div class="min-w-0 flex-1">
+            <p class="truncate font-mono text-xs font-bold text-slate-700">${escapeHtml(s.receiptNo || '—')}</p>
+            <p class="text-xs text-slate-500">${fmtDateTime(s.createdAt)} · ${escapeHtml(s.cashierName || '—')}</p>
+          </div>
+          <div class="text-right">
+            <p class="text-sm font-extrabold tabular-nums text-slate-800">${fmtMoney(s.total)}</p>
+            <p class="text-[10px] font-bold uppercase tracking-wide text-slate-400">${escapeHtml(s.paymentMethod || '')}</p>
+          </div>
+        </button>
+      `).join('');
+      recentList.querySelectorAll('button').forEach(btn => {
+        btn.addEventListener('click', () => reprintSale(btn.dataset.id));
+      });
+    }
+  } catch (err) {
+    console.error(err);
+    if (err.code === 'failed-precondition') {
+      toast('Firestore index required for dashboard. Check console for the link.', 'error', 5000);
+    } else {
+      toast('Could not load dashboard: ' + err.message, 'error');
+    }
+  }
+}
+
+// ============================================================
+// SEED SAMPLE PRODUCTS (Admin — Tenant-scoped)
+// ============================================================
+const SAMPLE_PRODUCTS = [
+  { barcode: '8850001', name: 'Shwe Taung Drinking Water 500ml', category: 'Drinks',    costPrice: 250,   sellingPrice: 400,   stock: 120, lowStockThreshold: 20, unit: 'bottle' },
+  { barcode: '8850002', name: 'Coca-Cola 330ml',                 category: 'Drinks',    costPrice: 700,   sellingPrice: 1000,  stock: 60,  lowStockThreshold: 12, unit: 'can' },
+  { barcode: '8850003', name: 'Oishi Green Tea 500ml',           category: 'Drinks',    costPrice: 800,   sellingPrice: 1200,  stock: 45,  lowStockThreshold: 10, unit: 'bottle' },
+  { barcode: '8850004', name: 'Pepsi 330ml',                     category: 'Drinks',    costPrice: 700,   sellingPrice: 1000,  stock: 50,  lowStockThreshold: 12, unit: 'can' },
+  { barcode: '8850005', name: "Lay's Potato Chips 50g",          category: 'Snacks',    costPrice: 900,   sellingPrice: 1500,  stock: 40,  lowStockThreshold: 10, unit: 'pack' },
+  { barcode: '8850006', name: 'Oreo Cookies 133g',               category: 'Snacks',    costPrice: 1200,  sellingPrice: 1800,  stock: 35,  lowStockThreshold: 8,  unit: 'pack' },
+  { barcode: '8850007', name: 'Pocky Chocolate 47g',             category: 'Snacks',    costPrice: 1000,  sellingPrice: 1600,  stock: 30,  lowStockThreshold: 8,  unit: 'box' },
+  { barcode: '8850008', name: 'Myanmar Rice 5kg',                category: 'Groceries', costPrice: 12000, sellingPrice: 15500, stock: 25,  lowStockThreshold: 5,  unit: 'bag' },
+  { barcode: '8850009', name: 'Cooking Oil 1L',                  category: 'Groceries', costPrice: 4500,  sellingPrice: 5500,  stock: 40,  lowStockThreshold: 8,  unit: 'bottle' },
+  { barcode: '8850010', name: 'Salt 500g',                       category: 'Groceries', costPrice: 500,   sellingPrice: 800,   stock: 80,  lowStockThreshold: 15, unit: 'pack' },
+  { barcode: '8850011', name: 'Dish Soap 500ml',                 category: 'Household', costPrice: 2000,  sellingPrice: 2800,  stock: 50,  lowStockThreshold: 10, unit: 'bottle' },
+  { barcode: '8850012', name: 'Laundry Powder 1kg',              category: 'Household', costPrice: 3500,  sellingPrice: 4500,  stock: 30,  lowStockThreshold: 6,  unit: 'pack' }
+];
+
+$('seed-products-btn').addEventListener('click', seedProducts);
+
+async function seedProducts() {
+  if (!isAdminRole(state.profile?.role)) return;
+  if (state.products.length > 0) {
+    toast('Products already exist. Seeding skipped.', 'info');
+    return;
+  }
+  const ok = await showConfirm('Seed sample products?', `This will add ${SAMPLE_PRODUCTS.length} sample items to your inventory.`);
+  if (!ok) return;
+
+  $('seed-products-btn').disabled = true;
+  try {
+    for (const p of SAMPLE_PRODUCTS) {
+      await addDoc(tenantCol('products'), {
+        ...p,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    }
+    toast(`${SAMPLE_PRODUCTS.length} products added.`, 'success');
+  } catch (err) {
+    toast('Seeding failed: ' + err.message, 'error');
+  } finally {
+    $('seed-products-btn').disabled = false;
+  }
+}
+
+// ============================================================
+// CONFIRM MODAL EVENTS
+// ============================================================
+$('confirm-ok-btn').addEventListener('click', () => resolveConfirm(true));
+$('confirm-cancel-btn').addEventListener('click', () => resolveConfirm(false));
+$$('#confirm-modal [data-close-confirm]').forEach(el => {
+  el.addEventListener('click', () => resolveConfirm(false));
+});
+
+// ============================================================
+// INIT
+// ============================================================
+initSalesFilters();
+updateTopbarClock();
+setInterval(updateTopbarClock, 30000);

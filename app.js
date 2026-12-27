@@ -263,37 +263,88 @@ function resolveConfirm(ok) {
 }
 
 // ============================================================
-// SUBSCRIPTION TRACKER
+// SUBSCRIPTION TRACKER + HARD LOCK (2 DAYS AFTER EXPIRY)
 // ============================================================
+const HARD_LOCK_GRACE_DAYS = 2;
+
+function ensureSubscriptionLockScreen() {
+  if ($('subscription-lock-screen')) return;
+  const div = document.createElement('div');
+  div.id = 'subscription-lock-screen';
+  div.className = 'fixed inset-0 z-[105] hidden items-center justify-center bg-slate-950/95 p-4 backdrop-blur';
+  div.innerHTML = `
+    <div class="w-full max-w-md rounded-2xl border border-rose-500/30 bg-slate-900 p-7 text-center shadow-2xl">
+      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400 font-extrabold text-2xl">!</div>
+      <h2 class="text-xl font-extrabold text-white">Subscription Locked</h2>
+      <p id="lock-screen-message" class="mt-2 text-sm leading-relaxed text-slate-300">
+        Your store subscription expired more than 2 days ago. System access is locked until renewed.
+      </p>
+      <div class="mt-5 rounded-xl border border-white/10 bg-white/5 p-3 text-xs text-slate-300 space-y-1">
+        <div>Tenant: <span id="lock-tenant-id" class="font-mono font-bold text-white">—</span></div>
+        <div>Expired Date: <span id="lock-expires-date" class="font-mono font-bold text-rose-300">—</span></div>
+        <div>Overdue: <span id="lock-overdue-days" class="font-mono font-bold text-rose-300">—</span></div>
+      </div>
+      <button id="lock-logout-btn" type="button"
+              class="mt-6 w-full rounded-xl bg-rose-600 px-4 py-3 text-sm font-bold text-white hover:bg-rose-700">
+        Sign Out
+      </button>
+    </div>
+  `;
+  document.body.appendChild(div);
+  $('lock-logout-btn')?.addEventListener('click', async () => {
+    try { await signOut(auth); } catch (e) { toast(e.message, 'error'); }
+  });
+}
+
 function computeSubscriptionInfo(sub) {
+  const isPlatformAdmin = isPlatformAdminRole(state.profile?.role);
+
   if (!sub || !sub.expiresAt) {
     return {
       effectiveStatus: 'none',
       daysRemaining: null,
+      overdueDays: 0,
       expiresDate: null,
-      graceDays: Number(sub?.graceDays ?? 3),
-      allowCheckout: true
+      graceDays: HARD_LOCK_GRACE_DAYS,
+      allowCheckout: true,
+      hardLocked: false
     };
   }
 
   const expiresDate = sub.expiresAt.toDate ? sub.expiresAt.toDate() : new Date(sub.expiresAt);
-  const graceDays = Math.max(0, Number(sub.graceDays ?? 3));
+  const graceDays = HARD_LOCK_GRACE_DAYS;
   const msPerDay = 1000 * 60 * 60 * 24;
   const diffDays = Math.ceil((expiresDate.getTime() - Date.now()) / msPerDay);
+  const overdueDays = diffDays < 0 ? Math.abs(diffDays) : 0;
 
   let effectiveStatus = 'active';
-  if (sub.status === 'expired') {
+  let hardLocked = false;
+
+  if (diffDays < 0) {
+    if (overdueDays <= graceDays) {
+      effectiveStatus = 'grace';
+    } else {
+      effectiveStatus = 'expired';
+      hardLocked = !isPlatformAdmin;
+    }
+  } else if (sub.status === 'expired') {
     effectiveStatus = 'expired';
-  } else if (diffDays < 0) {
-    const overdueDays = Math.abs(diffDays);
-    effectiveStatus = overdueDays <= graceDays ? 'grace' : 'expired';
+    hardLocked = !isPlatformAdmin;
   } else if (sub.status === 'grace' && diffDays === 0) {
     effectiveStatus = 'grace';
   }
 
-  const allowCheckout = effectiveStatus !== 'expired' || isPlatformAdminRole(state.profile?.role);
+  const allowCheckout = (effectiveStatus === 'active' || effectiveStatus === 'grace') || isPlatformAdmin;
 
-  return { effectiveStatus, daysRemaining: diffDays, expiresDate, graceDays, allowCheckout };
+  return {
+    effectiveStatus,
+    daysRemaining: diffDays,
+    overdueDays,
+    expiresDate,
+    graceDays,
+    allowCheckout,
+    hardLocked
+  };
 }
 
 function startSubscriptionListener() {
@@ -310,9 +361,30 @@ function startSubscriptionListener() {
 }
 
 function renderSubscriptionUI() {
+  ensureSubscriptionLockScreen();
   const info = computeSubscriptionInfo(state.subscription);
   const isPlatformAdmin = isPlatformAdminRole(state.profile?.role);
   const isAdmin = isAdminRole(state.profile?.role);
+
+  const lockEl = $('subscription-lock-screen');
+  const shellEl = $('app-shell');
+  if (lockEl && shellEl && state.authUser) {
+    if (info.hardLocked) {
+      shellEl.style.display = 'none';
+      lockEl.style.display = 'flex';
+      if ($('lock-tenant-id')) $('lock-tenant-id').textContent = state.tenantId;
+      if ($('lock-expires-date')) $('lock-expires-date').textContent = fmtDate(info.expiresDate);
+      if ($('lock-overdue-days')) $('lock-overdue-days').textContent = `${info.overdueDays} day(s)`;
+      if ($('lock-screen-message')) {
+        $('lock-screen-message').textContent =
+          `Subscription expired ${info.overdueDays} day(s) ago (grace limit: ${info.graceDays} days). Please contact platform admin to renew.`;
+      }
+      return;
+    } else {
+      lockEl.style.display = 'none';
+      shellEl.style.display = '';
+    }
+  }
 
   const banner = $('subscription-banner');
   const bannerText = $('subscription-banner-text');
@@ -327,7 +399,7 @@ function renderSubscriptionUI() {
     } else if (info.effectiveStatus === 'grace') {
       banner.classList.remove('hidden');
       banner.classList.add('bg-amber-50', 'border-amber-200', 'text-amber-800');
-      bannerText.textContent = `Subscription in grace period (expired ${fmtDate(info.expiresDate)}). Please renew soon.`;
+      bannerText.textContent = `Grace period (${info.overdueDays}/${info.graceDays} day(s) overdue). Hard lock starts after ${info.graceDays} days.`;
     } else if (info.effectiveStatus === 'active' && info.daysRemaining !== null && info.daysRemaining <= 7) {
       banner.classList.remove('hidden');
       banner.classList.add('bg-amber-50', 'border-amber-200', 'text-amber-800');
@@ -398,7 +470,7 @@ function openSubscriptionModal() {
 
   $('sub-plan-input').value = sub.plan || 'monthly';
   $('sub-status-input').value = sub.status || 'active';
-  $('sub-grace-input').value = sub.graceDays ?? 3;
+  $('sub-grace-input').value = HARD_LOCK_GRACE_DAYS;
   $('sub-expires-input').value = toLocalIsoDate(expiresDate);
   $('sub-amount-input').value = sub.amount ?? 0;
   $('sub-notes-input').value = sub.notes || '';
@@ -434,7 +506,7 @@ $('subscription-form')?.addEventListener('submit', async (e) => {
   const payload = {
     plan: $('sub-plan-input').value,
     status: $('sub-status-input').value,
-    graceDays: Math.max(0, parseInt($('sub-grace-input').value, 10) || 0),
+    graceDays: HARD_LOCK_GRACE_DAYS,
     expiresAt,
     amount: Math.max(0, parseFloat($('sub-amount-input').value) || 0),
     currency: state.settings.currency || 'Ks',
@@ -548,6 +620,7 @@ onAuthStateChanged(auth, async (user) => {
       state.cart = [];
       state.products = [];
       $('subscription-banner')?.classList.add('hidden');
+      if ($('subscription-lock-screen')) $('subscription-lock-screen').style.display = 'none';
       if ($('app-shell')) $('app-shell').style.display = 'none';
       if ($('login-screen')) $('login-screen').style.display = 'flex';
       if ($('login-btn')) $('login-btn').disabled = false;
@@ -580,8 +653,12 @@ onAuthStateChanged(auth, async (user) => {
     state.profile = { uid: user.uid, ...data };
     state.tenantId = resolveTenantId(data);
 
+    // Check subscription before revealing app shell (unless platform_admin)
+    const subSnap = await getDoc(tenantDoc('subscription', 'meta'));
+    state.subscription = subSnap.exists() ? { id: subSnap.id, ...subSnap.data() } : null;
+    const initialSubInfo = computeSubscriptionInfo(state.subscription);
+
     if ($('login-screen')) $('login-screen').style.display = 'none';
-    if ($('app-shell')) $('app-shell').style.display = '';
     applyRoleUI();
     updateUserBadge();
 
@@ -589,7 +666,12 @@ onAuthStateChanged(auth, async (user) => {
     startSubscriptionListener();
     startProductsListener();
 
-    navigateTo(isAdminRole(data.role) ? 'dashboard' : 'pos');
+    if (initialSubInfo.hardLocked) {
+      renderSubscriptionUI();
+    } else {
+      if ($('app-shell')) $('app-shell').style.display = '';
+      navigateTo(isAdminRole(data.role) ? 'dashboard' : 'pos');
+    }
 
     updateTopbarClock();
     if (!state.clockTimer) {
@@ -644,6 +726,12 @@ function applyRoleUI() {
 // ============================================================
 function navigateTo(view) {
   if (!state.profile) return;
+  const subInfo = computeSubscriptionInfo(state.subscription);
+  if (subInfo.hardLocked) {
+    renderSubscriptionUI();
+    return;
+  }
+
   const allowed = NAV_ROLES[view] || [];
   if (!allowed.includes(state.profile.role)) {
     toast('You do not have access to that section.', 'error');
@@ -1028,6 +1116,7 @@ function processBarcode(code) {
 }
 
 function handleGlobalKeydown(e) {
+  if (computeSubscriptionInfo(state.subscription).hardLocked) return;
   if ($('view-pos')?.style.display === 'none') return;
   if (anyModalOpen()) { handleModalShortcuts(e); return; }
   if (handlePOSShortcuts(e) || isTypingInInput(e.target)) return;

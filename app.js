@@ -1,6 +1,6 @@
 // ============================================================
 // ALEXAI MiniMart POS — Application Logic (Firebase v11 modular)
-// Multi-tenant aware (tenants/{tenantId}/...)
+// Multi-tenant aware (tenants/{tenantId}/...) + Subscription Tracker
 // ============================================================
 
 import { auth, db, firebaseConfig } from './firebase-config.js';
@@ -44,6 +44,8 @@ const state = {
   products: [],              // live products array
   productsUnsub: null,       // products listener unsubscribe
   settingsUnsub: null,       // settings listener unsubscribe
+  subscriptionUnsub: null,   // subscription listener unsubscribe
+  subscription: null,        // tenants/{tenantId}/subscription/meta
   cart: [],                  // current order items
   discountType: 'percent',   // 'percent' | 'amount'
   taxEnabled: false,         // UI toggle
@@ -65,7 +67,8 @@ const state = {
   secondaryAuth: null,       // used for creating users without losing session
   scannerBuffer: '',
   scannerTimer: null,
-  scannerLastKey: 0
+  scannerLastKey: 0,
+  clockTimer: null
 };
 
 // ============================================================
@@ -82,6 +85,10 @@ function resolveTenantId(profile) {
     return allowed.includes('tenant_1') ? 'tenant_1' : allowed[0];
   }
   return 'tenant_1';
+}
+
+function isPlatformAdminRole(role) {
+  return role === 'platform_admin';
 }
 
 function isAdminRole(role) {
@@ -120,22 +127,34 @@ const VIEW_TITLES = {
   settings:  'Settings'
 };
 
+function hideLoadingOverlay() {
+  const overlay = $('loading-overlay');
+  if (overlay) overlay.style.display = 'none';
+}
+
 function fmtNum(n) {
   return (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
-function fmtMoney(n) {
-  return `${state.settings.currency || 'Ks'} ${fmtNum(n)}`;
+function fmtMoney(n, currency = null) {
+  const curr = currency || state.settings.currency || 'Ks';
+  return `${curr} ${fmtNum(n)}`;
 }
 function fmtDateTime(ts) {
   if (!ts) return '—';
   const d = ts.toDate ? ts.toDate() : new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
   const pad = (x) => String(x).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 function fmtDate(ts) {
   if (!ts) return '—';
   const d = ts.toDate ? ts.toDate() : new Date(ts);
+  if (Number.isNaN(d.getTime())) return '—';
   const pad = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function toLocalIsoDate(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 function escapeHtml(s) {
@@ -165,6 +184,7 @@ function debounce(fn, ms = 200) {
 // ---------- Toast ----------
 function toast(message, type = 'info', duration = 2500) {
   const container = $('toast-container');
+  if (!container) return;
   const el = document.createElement('div');
   el.className = `toast-${type}`;
   const icon = type === 'success'
@@ -221,7 +241,7 @@ function closeModal(id) {
   el.style.display = 'none';
 }
 function anyModalOpen() {
-  return ['payment-modal', 'receipt-modal', 'shortcuts-modal', 'product-modal', 'user-modal', 'confirm-modal']
+  return ['payment-modal', 'receipt-modal', 'shortcuts-modal', 'product-modal', 'user-modal', 'subscription-modal', 'confirm-modal']
     .some(id => $(id)?.style.display === 'flex');
 }
 
@@ -241,6 +261,200 @@ function resolveConfirm(ok) {
     r(ok);
   }
 }
+
+// ============================================================
+// SUBSCRIPTION TRACKER
+// ============================================================
+function computeSubscriptionInfo(sub) {
+  if (!sub || !sub.expiresAt) {
+    return {
+      effectiveStatus: 'none',
+      daysRemaining: null,
+      expiresDate: null,
+      graceDays: Number(sub?.graceDays ?? 3),
+      allowCheckout: true
+    };
+  }
+
+  const expiresDate = sub.expiresAt.toDate ? sub.expiresAt.toDate() : new Date(sub.expiresAt);
+  const graceDays = Math.max(0, Number(sub.graceDays ?? 3));
+  const msPerDay = 1000 * 60 * 60 * 24;
+  const diffDays = Math.ceil((expiresDate.getTime() - Date.now()) / msPerDay);
+
+  let effectiveStatus = 'active';
+  if (sub.status === 'expired') {
+    effectiveStatus = 'expired';
+  } else if (diffDays < 0) {
+    const overdueDays = Math.abs(diffDays);
+    effectiveStatus = overdueDays <= graceDays ? 'grace' : 'expired';
+  } else if (sub.status === 'grace' && diffDays === 0) {
+    effectiveStatus = 'grace';
+  }
+
+  const allowCheckout = effectiveStatus !== 'expired' || isPlatformAdminRole(state.profile?.role);
+
+  return { effectiveStatus, daysRemaining: diffDays, expiresDate, graceDays, allowCheckout };
+}
+
+function startSubscriptionListener() {
+  if (state.subscriptionUnsub) state.subscriptionUnsub();
+  const ref = tenantDoc('subscription', 'meta');
+  state.subscriptionUnsub = onSnapshot(ref, (snap) => {
+    state.subscription = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    renderSubscriptionUI();
+  }, (err) => {
+    console.warn('Subscription listener warning:', err.code || err.message);
+    state.subscription = null;
+    renderSubscriptionUI();
+  });
+}
+
+function renderSubscriptionUI() {
+  const info = computeSubscriptionInfo(state.subscription);
+  const isPlatformAdmin = isPlatformAdminRole(state.profile?.role);
+  const isAdmin = isAdminRole(state.profile?.role);
+
+  const banner = $('subscription-banner');
+  const bannerText = $('subscription-banner-text');
+  const bannerBtn = $('subscription-banner-action');
+
+  if (banner && bannerText) {
+    banner.className = 'hidden border-b px-4 py-2 text-xs font-semibold flex items-center justify-between gap-3';
+    if (info.effectiveStatus === 'expired') {
+      banner.classList.remove('hidden');
+      banner.classList.add('bg-rose-50', 'border-rose-200', 'text-rose-800');
+      bannerText.textContent = `Subscription expired (${fmtDate(info.expiresDate)}). POS checkout is paused until renewed.`;
+    } else if (info.effectiveStatus === 'grace') {
+      banner.classList.remove('hidden');
+      banner.classList.add('bg-amber-50', 'border-amber-200', 'text-amber-800');
+      bannerText.textContent = `Subscription in grace period (expired ${fmtDate(info.expiresDate)}). Please renew soon.`;
+    } else if (info.effectiveStatus === 'active' && info.daysRemaining !== null && info.daysRemaining <= 7) {
+      banner.classList.remove('hidden');
+      banner.classList.add('bg-amber-50', 'border-amber-200', 'text-amber-800');
+      bannerText.textContent = `Subscription expires in ${info.daysRemaining} day${info.daysRemaining === 1 ? '' : 's'} (${fmtDate(info.expiresDate)}).`;
+    }
+
+    if (bannerBtn) {
+      bannerBtn.classList.toggle('hidden', !isAdmin);
+      bannerBtn.onclick = () => {
+        navigateTo('settings');
+        if (isPlatformAdmin) openSubscriptionModal();
+      };
+    }
+  }
+
+  if ($('sub-tenant-id')) $('sub-tenant-id').textContent = state.tenantId;
+  if ($('sub-plan')) $('sub-plan').textContent = (state.subscription?.plan || '—').toUpperCase();
+  if ($('sub-expires')) $('sub-expires').textContent = info.expiresDate ? fmtDate(info.expiresDate) : '—';
+  if ($('sub-days-remaining')) {
+    if (info.daysRemaining === null) $('sub-days-remaining').textContent = '—';
+    else if (info.daysRemaining >= 0) $('sub-days-remaining').textContent = `${info.daysRemaining} day(s)`;
+    else $('sub-days-remaining').textContent = `${Math.abs(info.daysRemaining)} day(s) overdue`;
+  }
+  if ($('sub-amount')) {
+    const amt = state.subscription?.amount;
+    const curr = state.subscription?.currency || state.settings.currency || 'Ks';
+    $('sub-amount').textContent = amt !== undefined ? fmtMoney(amt, curr) : '—';
+  }
+  if ($('sub-notes')) $('sub-notes').textContent = state.subscription?.notes || '';
+
+  const badge = $('sub-status-badge');
+  if (badge) {
+    badge.className = 'rounded-full px-3 py-1 text-xs font-bold';
+    if (info.effectiveStatus === 'active') {
+      badge.classList.add('bg-emerald-50', 'text-emerald-700');
+      badge.textContent = 'ACTIVE';
+    } else if (info.effectiveStatus === 'grace') {
+      badge.classList.add('bg-amber-100', 'text-amber-800');
+      badge.textContent = 'GRACE PERIOD';
+    } else if (info.effectiveStatus === 'expired') {
+      badge.classList.add('bg-rose-100', 'text-rose-700');
+      badge.textContent = 'EXPIRED';
+    } else {
+      badge.classList.add('bg-slate-100', 'text-slate-600');
+      badge.textContent = 'NO PLAN';
+    }
+  }
+
+  const editBtn = $('open-subscription-modal-btn');
+  if (editBtn) editBtn.classList.toggle('hidden', !isPlatformAdmin);
+
+  const checkoutBtn = $('checkout-btn');
+  if (checkoutBtn) {
+    checkoutBtn.disabled = state.cart.length === 0 || !info.allowCheckout;
+    checkoutBtn.title = info.allowCheckout ? '' : 'Subscription expired';
+  }
+}
+
+function openSubscriptionModal() {
+  if (!isPlatformAdminRole(state.profile?.role)) {
+    toast('Only platform admins can update subscriptions.', 'error');
+    return;
+  }
+  const sub = state.subscription || {};
+  const expiresDate = sub.expiresAt?.toDate
+    ? sub.expiresAt.toDate()
+    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+  $('sub-plan-input').value = sub.plan || 'monthly';
+  $('sub-status-input').value = sub.status || 'active';
+  $('sub-grace-input').value = sub.graceDays ?? 3;
+  $('sub-expires-input').value = toLocalIsoDate(expiresDate);
+  $('sub-amount-input').value = sub.amount ?? 0;
+  $('sub-notes-input').value = sub.notes || '';
+  $('subscription-error')?.classList.add('hidden');
+  openModal('subscription-modal');
+}
+
+$('open-subscription-modal-btn')?.addEventListener('click', openSubscriptionModal);
+['subscription-cancel-btn', 'subscription-close-x'].forEach(id => {
+  $(id)?.addEventListener('click', () => closeModal('subscription-modal'));
+});
+$$('#subscription-modal [data-close-subscription]').forEach(el => {
+  el.addEventListener('click', () => closeModal('subscription-modal'));
+});
+
+$('subscription-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isPlatformAdminRole(state.profile?.role)) {
+    toast('Permission denied.', 'error');
+    return;
+  }
+
+  const expiresStr = $('sub-expires-input').value;
+  if (!expiresStr) {
+    $('subscription-error').textContent = 'Expiration date is required.';
+    $('subscription-error').classList.remove('hidden');
+    return;
+  }
+
+  const [y, m, d] = expiresStr.split('-').map(Number);
+  const expiresAt = Timestamp.fromDate(new Date(y, m - 1, d, 23, 59, 59, 999));
+
+  const payload = {
+    plan: $('sub-plan-input').value,
+    status: $('sub-status-input').value,
+    graceDays: Math.max(0, parseInt($('sub-grace-input').value, 10) || 0),
+    expiresAt,
+    amount: Math.max(0, parseFloat($('sub-amount-input').value) || 0),
+    currency: state.settings.currency || 'Ks',
+    notes: $('sub-notes-input').value.trim(),
+    updatedAt: serverTimestamp()
+  };
+
+  $('subscription-save-btn').disabled = true;
+  try {
+    await setDoc(tenantDoc('subscription', 'meta'), payload, { merge: true });
+    closeModal('subscription-modal');
+    toast('Subscription updated.', 'success');
+  } catch (err) {
+    console.error(err);
+    $('subscription-error').textContent = err.message || 'Failed to save subscription.';
+    $('subscription-error').classList.remove('hidden');
+  } finally {
+    $('subscription-save-btn').disabled = false;
+  }
+});
 
 // ============================================================
 // AUTHENTICATION
@@ -263,14 +477,15 @@ function authError(code) {
 
 function showLoginError(msg) {
   const box = $('login-error');
+  if (!box) return;
   box.textContent = msg;
   box.classList.remove('hidden');
 }
 function hideLoginError() {
-  $('login-error').classList.add('hidden');
+  $('login-error')?.classList.add('hidden');
 }
 
-$('login-form').addEventListener('submit', async (e) => {
+$('login-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   hideLoginError();
 
@@ -298,7 +513,7 @@ $('login-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('toggle-password-btn').addEventListener('click', () => {
+$('toggle-password-btn')?.addEventListener('click', () => {
   const input = $('login-password');
   const btn = $('toggle-password-btn');
   if (input.type === 'password') {
@@ -310,7 +525,7 @@ $('toggle-password-btn').addEventListener('click', () => {
   }
 });
 
-$('logout-btn').addEventListener('click', async () => {
+$('logout-btn')?.addEventListener('click', async () => {
   const ok = await showConfirm('Sign out?', 'You will need to sign in again to continue.');
   if (!ok) return;
   try {
@@ -321,26 +536,27 @@ $('logout-btn').addEventListener('click', async () => {
 });
 
 onAuthStateChanged(auth, async (user) => {
-  $('loading-overlay').style.display = 'none';
-
-  if (!user) {
-    if (state.productsUnsub) { state.productsUnsub(); state.productsUnsub = null; }
-    if (state.settingsUnsub) { state.settingsUnsub(); state.settingsUnsub = null; }
-    state.authUser = null;
-    state.profile = null;
-    state.tenantId = 'tenant_1';
-    state.cart = [];
-    state.products = [];
-    $('app-shell').style.display = 'none';
-    $('login-screen').style.display = 'flex';
-    $('login-btn').disabled = false;
-    $('login-btn-text').textContent = 'Sign In';
-    $('login-spinner').classList.add('hidden');
-    $('login-password').value = '';
-    return;
-  }
-
   try {
+    if (!user) {
+      if (state.productsUnsub) { state.productsUnsub(); state.productsUnsub = null; }
+      if (state.settingsUnsub) { state.settingsUnsub(); state.settingsUnsub = null; }
+      if (state.subscriptionUnsub) { state.subscriptionUnsub(); state.subscriptionUnsub = null; }
+      state.authUser = null;
+      state.profile = null;
+      state.tenantId = 'tenant_1';
+      state.subscription = null;
+      state.cart = [];
+      state.products = [];
+      $('subscription-banner')?.classList.add('hidden');
+      if ($('app-shell')) $('app-shell').style.display = 'none';
+      if ($('login-screen')) $('login-screen').style.display = 'flex';
+      if ($('login-btn')) $('login-btn').disabled = false;
+      if ($('login-btn-text')) $('login-btn-text').textContent = 'Sign In';
+      $('login-spinner')?.classList.add('hidden');
+      if ($('login-password')) $('login-password').value = '';
+      return;
+    }
+
     const snap = await getDoc(doc(db, 'users', user.uid));
     if (!snap.exists()) {
       await signOut(auth);
@@ -364,36 +580,44 @@ onAuthStateChanged(auth, async (user) => {
     state.profile = { uid: user.uid, ...data };
     state.tenantId = resolveTenantId(data);
 
-    $('login-screen').style.display = 'none';
-    $('app-shell').style.display = '';
+    if ($('login-screen')) $('login-screen').style.display = 'none';
+    if ($('app-shell')) $('app-shell').style.display = '';
     applyRoleUI();
     updateUserBadge();
 
     startSettingsListener();
+    startSubscriptionListener();
     startProductsListener();
 
     navigateTo(isAdminRole(data.role) ? 'dashboard' : 'pos');
 
     updateTopbarClock();
-    setInterval(updateTopbarClock, 30000);
+    if (!state.clockTimer) {
+      state.clockTimer = setInterval(updateTopbarClock, 30000);
+    }
   } catch (err) {
-    console.error(err);
-    toast('Failed to load profile: ' + err.message, 'error');
-    await signOut(auth);
+    console.error('Auth boot error:', err);
+    if ($('app-shell')) $('app-shell').style.display = 'none';
+    if ($('login-screen')) $('login-screen').style.display = 'flex';
+    showLoginError('Failed to load profile: ' + (err.message || 'Unknown error'));
+  } finally {
+    hideLoadingOverlay();
   }
 });
 
 function updateUserBadge() {
   if (!state.profile) return;
-  $('user-name').textContent = state.profile.name || state.authUser?.email || '—';
-  $('user-role').textContent = state.profile.role || '—';
-  $('user-avatar').textContent = (state.profile.name || state.authUser?.email || '?').trim().charAt(0).toUpperCase();
+  if ($('user-name')) $('user-name').textContent = state.profile.name || state.authUser?.email || '—';
+  if ($('user-role')) $('user-role').textContent = state.profile.role || '—';
+  if ($('user-avatar')) $('user-avatar').textContent = (state.profile.name || state.authUser?.email || '?').trim().charAt(0).toUpperCase();
 }
 
 function updateTopbarClock() {
+  const el = $('topbar-clock');
+  if (!el) return;
   const now = new Date();
   const opts = { weekday: 'short', hour: '2-digit', minute: '2-digit' };
-  $('topbar-clock').textContent = now.toLocaleString('en-US', opts);
+  el.textContent = now.toLocaleString('en-US', opts);
 }
 
 // ============================================================
@@ -410,8 +634,9 @@ function applyRoleUI() {
     btn.style.display = allowed.includes(role) ? '' : 'none';
   });
 
-  $('seed-products-btn').classList.toggle('hidden', !isAdmin);
-  $('export-csv-btn').classList.toggle('hidden', !isAdmin);
+  $('seed-products-btn')?.classList.toggle('hidden', !isAdmin);
+  $('export-csv-btn')?.classList.toggle('hidden', !isAdmin);
+  renderSubscriptionUI();
 }
 
 // ============================================================
@@ -433,24 +658,24 @@ function navigateTo(view) {
     btn.classList.toggle('nav-link-active', btn.dataset.nav === view);
   });
 
-  $('topbar-title').textContent = VIEW_TITLES[view] || 'ALEXAI MiniMart POS';
+  if ($('topbar-title')) $('topbar-title').textContent = VIEW_TITLES[view] || 'ALEXAI MiniMart POS';
 
-  $('sidebar').classList.add('-translate-x-full');
-  $('sidebar-backdrop').style.display = 'none';
+  $('sidebar')?.classList.add('-translate-x-full');
+  if ($('sidebar-backdrop')) $('sidebar-backdrop').style.display = 'none';
 
   if (view === 'dashboard')   loadDashboard();
-  if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search').focus(), 60); }
+  if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search')?.focus(), 60); }
   if (view === 'inventory')   renderInventory();
   if (view === 'sales')       { initSalesFilters(); loadSales(); }
   if (view === 'users')       loadUsers();
-  if (view === 'settings')    populateSettingsForm();
+  if (view === 'settings')    { populateSettingsForm(); renderSubscriptionUI(); }
 }
 
 $$('.nav-link').forEach(btn => {
   btn.addEventListener('click', () => navigateTo(btn.dataset.nav));
 });
 
-$('menu-toggle-btn').addEventListener('click', () => {
+$('menu-toggle-btn')?.addEventListener('click', () => {
   const sidebar = $('sidebar');
   const backdrop = $('sidebar-backdrop');
   const isOpen = !sidebar.classList.contains('-translate-x-full');
@@ -462,7 +687,7 @@ $('menu-toggle-btn').addEventListener('click', () => {
     backdrop.style.display = '';
   }
 });
-$('sidebar-backdrop').addEventListener('click', () => {
+$('sidebar-backdrop')?.addEventListener('click', () => {
   $('sidebar').classList.add('-translate-x-full');
   $('sidebar-backdrop').style.display = 'none';
 });
@@ -477,20 +702,16 @@ function startSettingsListener() {
     if (snap.exists()) {
       state.settings = { ...state.settings, ...snap.data() };
     }
-    $('topbar-store-name').textContent = state.settings.storeName || 'ALEXAI MiniMart';
-    $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
-    if (state.settings.taxEnabled && !state.taxEnabled) {
-      state.taxEnabled = true;
-      $('tax-toggle').checked = true;
-    }
-    if (!state.settings.taxEnabled) {
-      state.taxEnabled = false;
-      $('tax-toggle').checked = false;
+    if ($('topbar-store-name')) $('topbar-store-name').textContent = state.settings.storeName || 'ALEXAI MiniMart';
+    if ($('tax-rate-display')) $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
+    if ($('tax-toggle')) {
+      state.taxEnabled = !!state.settings.taxEnabled;
+      $('tax-toggle').checked = state.taxEnabled;
     }
     if (state.cart.length > 0) renderCart();
+    renderSubscriptionUI();
   }, (err) => {
-    console.error('Settings listener error:', err);
-    toast('Could not load store settings.', 'error');
+    console.warn('Settings listener warning:', err.code || err.message);
   });
 }
 
@@ -502,17 +723,16 @@ function startProductsListener() {
   const q = query(tenantCol('products'), orderBy('name'));
   state.productsUnsub = onSnapshot(q, (snapshot) => {
     state.products = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-    const posVisible = $('view-pos').style.display !== 'none';
-    const invVisible = $('view-inventory').style.display !== 'none';
+    const posVisible = $('view-pos')?.style.display !== 'none';
+    const invVisible = $('view-inventory')?.style.display !== 'none';
     if (posVisible) { renderCategoryPills(); renderProductGrid(); }
     if (invVisible) renderInventory();
     if (isAdminRole(state.profile?.role)) {
-      $('seed-products-btn').classList.toggle('hidden', state.products.length > 0);
+      $('seed-products-btn')?.classList.toggle('hidden', state.products.length > 0);
     }
     if (state.cart.length > 0) validateCartAgainstStock();
   }, (err) => {
-    console.error('Products listener error:', err);
-    toast('Could not load products.', 'error');
+    console.warn('Products listener warning:', err.code || err.message);
   });
 }
 
@@ -523,6 +743,7 @@ const CATEGORIES = ['All', 'Drinks', 'Snacks', 'Groceries', 'Household'];
 
 function renderCategoryPills() {
   const container = $('category-pills');
+  if (!container) return;
   container.innerHTML = '';
   CATEGORIES.forEach(cat => {
     const btn = document.createElement('button');
@@ -540,9 +761,10 @@ function renderCategoryPills() {
 function renderProductGrid() {
   const grid = $('product-grid');
   const empty = $('product-grid-empty');
-  const search = $('pos-search').value.trim().toLowerCase();
+  if (!grid || !empty) return;
+  const search = ($('pos-search')?.value || '').trim().toLowerCase();
 
-  let filtered = state.products.filter(p => {
+  const filtered = state.products.filter(p => {
     if (state.selectedCategory !== 'All' && p.category !== state.selectedCategory) return false;
     if (!search) return true;
     return (p.name || '').toLowerCase().includes(search)
@@ -581,18 +803,18 @@ function renderProductGrid() {
   });
 }
 
-$('pos-search').addEventListener('input', () => {
-  $('pos-search-clear').classList.toggle('hidden', !$('pos-search').value);
+$('pos-search')?.addEventListener('input', () => {
+  $('pos-search-clear')?.classList.toggle('hidden', !$('pos-search').value);
   renderProductGrid();
 });
-$('pos-search-clear').addEventListener('click', () => {
+$('pos-search-clear')?.addEventListener('click', () => {
   $('pos-search').value = '';
   $('pos-search-clear').classList.add('hidden');
   renderProductGrid();
   $('pos-search').focus();
 });
 
-$('pos-search').addEventListener('keydown', (e) => {
+$('pos-search')?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     const val = $('pos-search').value.trim();
@@ -702,13 +924,8 @@ function validateCartAgainstStock() {
 
 function calcTotals() {
   const subtotal = state.cart.reduce((s, i) => s + i.unitPrice * i.qty, 0);
-  const discVal = parseFloat($('discount-input').value) || 0;
-  let discount = 0;
-  if (state.discountType === 'percent') {
-    discount = subtotal * (discVal / 100);
-  } else {
-    discount = discVal;
-  }
+  const discVal = parseFloat($('discount-input')?.value) || 0;
+  let discount = state.discountType === 'percent' ? subtotal * (discVal / 100) : discVal;
   discount = Math.max(0, Math.min(discount, subtotal));
 
   const taxable = subtotal - discount;
@@ -723,6 +940,7 @@ function renderCart() {
   const container = $('cart-items');
   const empty = $('cart-empty');
   const countBadge = $('cart-count');
+  if (!container || !empty || !countBadge) return;
 
   countBadge.textContent = state.cart.reduce((s, i) => s + i.qty, 0);
 
@@ -764,179 +982,126 @@ function renderCart() {
   }
 
   const { subtotal, discount, tax, total, taxRate } = calcTotals();
-  $('cart-subtotal').textContent = fmtNum(subtotal);
-  $('cart-discount-display').textContent = fmtNum(discount);
-  $('cart-tax-display').textContent = fmtNum(tax);
-  $('cart-total').textContent = fmtMoney(total);
-  $('tax-rate-display').textContent = `${taxRate}%`;
-  $('cart-tax-row').style.display = taxRate > 0 ? '' : 'none';
+  if ($('cart-subtotal')) $('cart-subtotal').textContent = fmtNum(subtotal);
+  if ($('cart-discount-display')) $('cart-discount-display').textContent = fmtNum(discount);
+  if ($('cart-tax-display')) $('cart-tax-display').textContent = fmtNum(tax);
+  if ($('cart-total')) $('cart-total').textContent = fmtMoney(total);
+  if ($('tax-rate-display')) $('tax-rate-display').textContent = `${taxRate}%`;
+  if ($('cart-tax-row')) $('cart-tax-row').style.display = taxRate > 0 ? '' : 'none';
 
-  $('checkout-btn').disabled = state.cart.length === 0;
+  const subInfo = computeSubscriptionInfo(state.subscription);
+  if ($('checkout-btn')) {
+    $('checkout-btn').disabled = state.cart.length === 0 || !subInfo.allowCheckout;
+  }
 }
 
-$('discount-type').addEventListener('change', (e) => {
-  state.discountType = e.target.value;
-  renderCart();
-});
-$('discount-input').addEventListener('input', renderCart);
+$('discount-type')?.addEventListener('change', (e) => { state.discountType = e.target.value; renderCart(); });
+$('discount-input')?.addEventListener('input', renderCart);
+$('tax-toggle')?.addEventListener('change', (e) => { state.taxEnabled = e.target.checked; renderCart(); });
+$('clear-cart-btn')?.addEventListener('click', clearCartWithConfirm);
 
-$('tax-toggle').addEventListener('change', (e) => {
-  state.taxEnabled = e.target.checked;
-  renderCart();
-});
-
-$('clear-cart-btn').addEventListener('click', clearCartWithConfirm);
 async function clearCartWithConfirm() {
   if (state.cart.length === 0) return;
   const ok = await showConfirm('Clear cart?', 'All items in the current order will be removed.');
   if (!ok) return;
   state.cart = [];
-  $('discount-input').value = '0';
+  if ($('discount-input')) $('discount-input').value = '0';
   renderCart();
 }
 
 // ============================================================
-// USB BARCODE SCANNER SUPPORT
+// USB BARCODE SCANNER & SHORTCUTS
 // ============================================================
 function isTypingInInput(el) {
   if (!el) return false;
   const tag = el.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (el.isContentEditable) return true;
-  return false;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
 }
 
 function processBarcode(code) {
   const product = state.products.find(p => (p.barcode || '') === code);
-  if (!product) {
-    toast(`No product for barcode: ${code}`, 'error');
-    playBeep(false);
-    return;
-  }
-  if ((product.stock || 0) <= 0) {
-    toast(`"${product.name}" is out of stock.`, 'error');
-    playBeep(false);
-    return;
-  }
+  if (!product) { toast(`No product for barcode: ${code}`, 'error'); playBeep(false); return; }
+  if ((product.stock || 0) <= 0) { toast(`"${product.name}" is out of stock.`, 'error'); playBeep(false); return; }
   addToCart(product, true);
   playBeep(true);
   toast(`Scanned: ${product.name}`, 'success', 1200);
 }
 
 function handleGlobalKeydown(e) {
-  const posVisible = $('view-pos')?.style.display !== 'none';
-  if (!posVisible) return;
-
-  if (anyModalOpen()) {
-    handleModalShortcuts(e);
-    return;
-  }
-
-  if (handlePOSShortcuts(e)) return;
-  if (isTypingInInput(e.target)) return;
+  if ($('view-pos')?.style.display === 'none') return;
+  if (anyModalOpen()) { handleModalShortcuts(e); return; }
+  if (handlePOSShortcuts(e) || isTypingInInput(e.target)) return;
 
   const now = Date.now();
-  if (e.key === 'Enter') {
-    if (state.scannerBuffer.length >= 4) {
-      e.preventDefault();
-      clearTimeout(state.scannerTimer);
-      const code = state.scannerBuffer;
-      state.scannerBuffer = '';
-      processBarcode(code);
-    }
+  if (e.key === 'Enter' && state.scannerBuffer.length >= 4) {
+    e.preventDefault();
+    clearTimeout(state.scannerTimer);
+    const code = state.scannerBuffer;
+    state.scannerBuffer = '';
+    processBarcode(code);
     return;
   }
   if (e.key.length === 1) {
-    if (now - state.scannerLastKey > 200) {
-      state.scannerBuffer = '';
-    }
+    if (now - state.scannerLastKey > 200) state.scannerBuffer = '';
     state.scannerBuffer += e.key;
     state.scannerLastKey = now;
     clearTimeout(state.scannerTimer);
     state.scannerTimer = setTimeout(() => {
-      if (state.scannerBuffer.length >= 4) {
-        const code = state.scannerBuffer;
-        state.scannerBuffer = '';
-        processBarcode(code);
-      } else {
-        state.scannerBuffer = '';
-      }
+      if (state.scannerBuffer.length >= 4) processBarcode(state.scannerBuffer);
+      state.scannerBuffer = '';
     }, 60);
   }
 }
 
 function handlePOSShortcuts(e) {
   switch (e.key) {
-    case 'F2':
-      e.preventDefault();
-      $('pos-search').focus();
-      $('pos-search').select();
-      return true;
-    case 'F4':
-      e.preventDefault();
-      $('discount-input').focus();
-      $('discount-input').select();
-      return true;
-    case 'F8':
-      e.preventDefault();
-      clearCartWithConfirm();
-      return true;
-    case 'F9':
-      e.preventDefault();
-      openPaymentModal();
-      return true;
+    case 'F2': e.preventDefault(); $('pos-search')?.focus(); $('pos-search')?.select(); return true;
+    case 'F4': e.preventDefault(); $('discount-input')?.focus(); $('discount-input')?.select(); return true;
+    case 'F8': e.preventDefault(); clearCartWithConfirm(); return true;
+    case 'F9': e.preventDefault(); openPaymentModal(); return true;
     case 'Enter':
-      if (e.ctrlKey && state.cart.length > 0) {
-        e.preventDefault();
-        openPaymentModal();
-        return true;
-      }
+      if (e.ctrlKey && state.cart.length > 0) { e.preventDefault(); openPaymentModal(); return true; }
       return false;
     case 'Escape':
-      if ($('pos-search').value) {
-        $('pos-search').value = '';
-        $('pos-search-clear').classList.add('hidden');
-        renderProductGrid();
-      } else if (document.activeElement && document.activeElement !== document.body) {
-        document.activeElement.blur();
-      }
+      if ($('pos-search')?.value) { $('pos-search').value = ''; $('pos-search-clear')?.classList.add('hidden'); renderProductGrid(); }
+      else if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
       return true;
   }
   return false;
 }
 
 function handleModalShortcuts(e) {
-  if ($('payment-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal('payment-modal'); return; }
-    if (e.key === 'Enter' && !isTypingInInput(e.target)) { e.preventDefault(); confirmPayment(); return; }
-    if (e.key === 'Enter' && e.target.id === 'amount-received') { e.preventDefault(); confirmPayment(); return; }
-  }
-  if ($('receipt-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal('receipt-modal'); return; }
-    if (e.ctrlKey && e.key.toLowerCase() === 'p') { e.preventDefault(); printReceipt(); return; }
-  }
-  if ($('shortcuts-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal('shortcuts-modal'); return; }
-  }
-  if ($('product-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal('product-modal'); return; }
-  }
-  if ($('user-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); closeModal('user-modal'); return; }
-  }
-  if ($('confirm-modal').style.display === 'flex') {
-    if (e.key === 'Escape') { e.preventDefault(); resolveConfirm(false); return; }
+  const modalMap = [
+    ['payment-modal', () => closeModal('payment-modal')],
+    ['receipt-modal', () => closeModal('receipt-modal')],
+    ['shortcuts-modal', () => closeModal('shortcuts-modal')],
+    ['product-modal', () => closeModal('product-modal')],
+    ['user-modal', () => closeModal('user-modal')],
+    ['subscription-modal', () => closeModal('subscription-modal')],
+    ['confirm-modal', () => resolveConfirm(false)]
+  ];
+  for (const [id, closeFn] of modalMap) {
+    if ($(id)?.style.display === 'flex') {
+      if (e.key === 'Escape') { e.preventDefault(); closeFn(); return; }
+      if (id === 'payment-modal' && e.key === 'Enter' && (!isTypingInInput(e.target) || e.target.id === 'amount-received')) {
+        e.preventDefault(); confirmPayment(); return;
+      }
+      if (id === 'receipt-modal' && e.ctrlKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault(); printReceipt(); return;
+      }
+    }
   }
 }
-
 document.addEventListener('keydown', handleGlobalKeydown);
 
 // ============================================================
-// PAYMENT
+// PAYMENT & RECEIPT
 // ============================================================
-$('checkout-btn').addEventListener('click', openPaymentModal);
+$('checkout-btn')?.addEventListener('click', openPaymentModal);
 
 function openPaymentModal() {
+  const subInfo = computeSubscriptionInfo(state.subscription);
+  if (!subInfo.allowCheckout) { toast('Subscription expired. Contact platform admin to renew.', 'error'); return; }
   if (state.cart.length === 0) { toast('Cart is empty.', 'info'); return; }
   const { total } = calcTotals();
   if (total <= 0) { toast('Total must be greater than zero.', 'error'); return; }
@@ -946,42 +1111,29 @@ function openPaymentModal() {
   $('payment-error').classList.add('hidden');
   $('amount-received').value = '';
   $('payment-change').textContent = fmtNum(0);
-
-  $$('#payment-methods .pay-method').forEach(btn => {
-    btn.classList.toggle('pay-method-selected', btn.dataset.method === 'Cash');
-  });
+  $$('#payment-methods .pay-method').forEach(btn => btn.classList.toggle('pay-method-selected', btn.dataset.method === 'Cash'));
   $('payment-cash-fields').style.display = '';
   $('payment-confirm-text').textContent = 'Confirm Payment';
   $('payment-confirm-btn').disabled = false;
-
   openModal('payment-modal');
-  setTimeout(() => $('amount-received').focus(), 80);
+  setTimeout(() => $('amount-received')?.focus(), 80);
 }
 
 $$('#payment-methods .pay-method').forEach(btn => {
   btn.addEventListener('click', () => {
     state.paymentMethod = btn.dataset.method;
-    $$('#payment-methods .pay-method').forEach(b => {
-      b.classList.toggle('pay-method-selected', b === btn);
-    });
+    $$('#payment-methods .pay-method').forEach(b => b.classList.toggle('pay-method-selected', b === btn));
     $('payment-cash-fields').style.display = state.paymentMethod === 'Cash' ? '' : 'none';
-    if (state.paymentMethod === 'Cash') {
-      $('amount-received').focus();
-      updateChangeDue();
-    } else {
-      const { total } = calcTotals();
-      $('amount-received').value = total;
-      $('payment-change').textContent = fmtNum(0);
-    }
+    if (state.paymentMethod === 'Cash') { $('amount-received').focus(); updateChangeDue(); }
+    else { $('amount-received').value = calcTotals().total; $('payment-change').textContent = fmtNum(0); }
   });
 });
 
-$('amount-received').addEventListener('input', updateChangeDue);
+$('amount-received')?.addEventListener('input', updateChangeDue);
 function updateChangeDue() {
   const { total } = calcTotals();
   const received = parseFloat($('amount-received').value) || 0;
-  const change = Math.max(0, received - total);
-  $('payment-change').textContent = fmtNum(change);
+  $('payment-change').textContent = fmtNum(Math.max(0, received - total));
 }
 
 $$('.quick-cash').forEach(btn => {
@@ -989,24 +1141,14 @@ $$('.quick-cash').forEach(btn => {
     const val = btn.dataset.quickCash;
     const { total } = calcTotals();
     const input = $('amount-received');
-    if (val === 'exact') {
-      input.value = total;
-    } else {
-      const add = parseFloat(val) || 0;
-      const current = parseFloat(input.value) || 0;
-      input.value = current + add;
-    }
+    input.value = val === 'exact' ? total : (parseFloat(input.value) || 0) + (parseFloat(val) || 0);
     updateChangeDue();
     input.focus();
   });
 });
 
-['payment-cancel-btn', 'payment-cancel-x'].forEach(id => {
-  $(id).addEventListener('click', () => closeModal('payment-modal'));
-});
-$$('#payment-modal [data-close-payment]').forEach(el => {
-  el.addEventListener('click', () => closeModal('payment-modal'));
-});
+['payment-cancel-btn', 'payment-cancel-x'].forEach(id => $(id)?.addEventListener('click', () => closeModal('payment-modal')));
+$$('#payment-modal [data-close-payment]').forEach(el => el.addEventListener('click', () => closeModal('payment-modal')));
 
 function showPaymentError(msg) {
   const box = $('payment-error');
@@ -1014,11 +1156,13 @@ function showPaymentError(msg) {
   box.classList.remove('hidden');
 }
 
-$('payment-confirm-btn').addEventListener('click', confirmPayment);
+$('payment-confirm-btn')?.addEventListener('click', confirmPayment);
 async function confirmPayment() {
+  const subInfo = computeSubscriptionInfo(state.subscription);
+  if (!subInfo.allowCheckout) { showPaymentError('Subscription expired. Contact platform admin to renew.'); return; }
+
   const { subtotal, discount, tax, total } = calcTotals();
   const method = state.paymentMethod;
-
   let amountReceived = total;
   if (method === 'Cash') {
     amountReceived = parseFloat($('amount-received').value) || 0;
@@ -1030,49 +1174,32 @@ async function confirmPayment() {
   const changeDue = Math.max(0, amountReceived - total);
 
   const btn = $('payment-confirm-btn');
-  const spinner = $('payment-spinner');
-  const text = $('payment-confirm-text');
   btn.disabled = true;
-  spinner.classList.remove('hidden');
-  text.textContent = 'Processing…';
+  $('payment-spinner').classList.remove('hidden');
+  $('payment-confirm-text').textContent = 'Processing…';
   $('payment-error').classList.add('hidden');
 
-  const receiptNo = generateReceiptNo();
   const salePayload = {
     tenantId: state.tenantId,
-    receiptNo,
+    receiptNo: generateReceiptNo(),
     items: state.cart.map(i => ({
-      productId: i.productId,
-      barcode: i.barcode,
-      name: i.name,
-      qty: i.qty,
-      unitPrice: i.unitPrice,
-      costPrice: i.costPrice,
-      subtotal: i.unitPrice * i.qty
+      productId: i.productId, barcode: i.barcode, name: i.name, qty: i.qty,
+      unitPrice: i.unitPrice, costPrice: i.costPrice, subtotal: i.unitPrice * i.qty
     })),
-    subtotal,
-    discount,
-    tax,
-    total,
-    paymentMethod: method,
-    amountReceived,
-    changeDue,
+    subtotal, discount, tax, total, paymentMethod: method, amountReceived, changeDue,
     cashierUid: state.profile.uid,
     cashierName: state.profile.name || state.authUser?.email || 'Unknown'
   };
 
   try {
     const saleId = await completeSaleTransaction(salePayload);
-
     const snap = await getDoc(tenantDoc('sales', saleId));
     state.currentReceiptSale = { id: saleId, ...snap.data() };
-
     state.cart = [];
     $('discount-input').value = '0';
-    $('tax-toggle').checked = state.settings.taxEnabled;
-    state.taxEnabled = state.settings.taxEnabled;
+    state.taxEnabled = !!state.settings.taxEnabled;
+    $('tax-toggle').checked = state.taxEnabled;
     renderCart();
-
     closeModal('payment-modal');
     renderReceipt(state.currentReceiptSale);
     openModal('receipt-modal');
@@ -1084,8 +1211,8 @@ async function confirmPayment() {
     playBeep(false);
   } finally {
     btn.disabled = false;
-    spinner.classList.add('hidden');
-    text.textContent = 'Confirm Payment';
+    $('payment-spinner').classList.add('hidden');
+    $('payment-confirm-text').textContent = 'Confirm Payment';
   }
 }
 
@@ -1094,206 +1221,87 @@ async function completeSaleTransaction(saleData) {
   await runTransaction(db, async (tx) => {
     const productRefs = saleData.items.map(i => tenantDoc('products', i.productId));
     const productSnaps = await Promise.all(productRefs.map(ref => tx.get(ref)));
-
     productSnaps.forEach((snap, idx) => {
       const item = saleData.items[idx];
-      if (!snap.exists()) {
-        throw new Error(`Product not found: ${item.name}`);
-      }
+      if (!snap.exists()) throw new Error(`Product not found: ${item.name}`);
       const stock = snap.data().stock || 0;
-      if (stock < item.qty) {
-        throw new Error(`Insufficient stock for "${item.name}" (have ${stock}, need ${item.qty}).`);
-      }
+      if (stock < item.qty) throw new Error(`Insufficient stock for "${item.name}" (have ${stock}, need ${item.qty}).`);
     });
-
     productSnaps.forEach((snap, idx) => {
-      const item = saleData.items[idx];
-      tx.update(productRefs[idx], {
-        stock: snap.data().stock - item.qty,
-        updatedAt: serverTimestamp()
-      });
+      tx.update(productRefs[idx], { stock: snap.data().stock - saleData.items[idx].qty, updatedAt: serverTimestamp() });
     });
-
-    tx.set(saleRef, {
-      ...saleData,
-      createdAt: serverTimestamp()
-    });
+    tx.set(saleRef, { ...saleData, createdAt: serverTimestamp() });
   });
   return saleRef.id;
 }
 
-// ============================================================
-// RECEIPT
-// ============================================================
 function renderReceipt(sale) {
   const container = $('receipt-content');
   if (!sale) { container.innerHTML = '<p class="r-center">No receipt data.</p>'; return; }
-
   const s = state.settings;
   const itemsHtml = sale.items.map(it => `
     <tr>
-      <td style="width:60%">
-        <div class="r-bold">${escapeHtml(it.name)}</div>
-        <div style="font-size:10px;color:#333">${it.qty} ${escapeHtml(it.unit || 'pcs')} × ${fmtNum(it.unitPrice)}</div>
-      </td>
+      <td style="width:60%"><div class="r-bold">${escapeHtml(it.name)}</div><div style="font-size:10px;color:#333">${it.qty} ${escapeHtml(it.unit || 'pcs')} × ${fmtNum(it.unitPrice)}</div></td>
       <td class="r-right r-bold" style="vertical-align:middle">${fmtNum(it.subtotal)}</td>
     </tr>
   `).join('');
 
   container.innerHTML = `
-    <div class="r-center">
-      <h2>${escapeHtml(s.storeName || 'ALEXAI MiniMart')}</h2>
-      ${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}
-      ${s.phone ? `<p style="font-size:10px">Tel: ${escapeHtml(s.phone)}</p>` : ''}
-    </div>
-    <hr/>
-    <div style="font-size:11px">
-      <div><span class="r-bold">Receipt:</span> ${escapeHtml(sale.receiptNo || '—')}</div>
-      <div><span class="r-bold">Date:</span> ${fmtDateTime(sale.createdAt)}</div>
-      <div><span class="r-bold">Cashier:</span> ${escapeHtml(sale.cashierName || '—')}</div>
-    </div>
-    <hr/>
-    <table>
-      <thead>
-        <tr><th style="text-align:left">Item</th><th class="r-right">Amount</th></tr>
-      </thead>
-      <tbody>${itemsHtml}</tbody>
-    </table>
-    <hr/>
-    <div style="font-size:11px">
+    <div class="r-center"><h2>${escapeHtml(s.storeName || 'ALEXAI MiniMart')}</h2>${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}${s.phone ? `<p style="font-size:10px">Tel: ${escapeHtml(s.phone)}</p>` : ''}</div>
+    <hr/><div style="font-size:11px"><div><span class="r-bold">Receipt:</span> ${escapeHtml(sale.receiptNo || '—')}</div><div><span class="r-bold">Date:</span> ${fmtDateTime(sale.createdAt)}</div><div><span class="r-bold">Cashier:</span> ${escapeHtml(sale.cashierName || '—')}</div></div>
+    <hr/><table><thead><tr><th style="text-align:left">Item</th><th class="r-right">Amount</th></tr></thead><tbody>${itemsHtml}</tbody></table>
+    <hr/><div style="font-size:11px">
       <div style="display:flex;justify-content:space-between"><span>Subtotal</span><span>${fmtNum(sale.subtotal)}</span></div>
       ${sale.discount > 0 ? `<div style="display:flex;justify-content:space-between"><span>Discount</span><span>-${fmtNum(sale.discount)}</span></div>` : ''}
       ${sale.tax > 0 ? `<div style="display:flex;justify-content:space-between"><span>Tax</span><span>${fmtNum(sale.tax)}</span></div>` : ''}
-      <div style="display:flex;justify-content:space-between;font-weight:800;font-size:14px;margin-top:4px;border-top:1px dashed #000;padding-top:4px">
-        <span>TOTAL</span><span>${s.currency || 'Ks'} ${fmtNum(sale.total)}</span>
-      </div>
+      <div style="display:flex;justify-content:space-between;font-weight:800;font-size:14px;margin-top:4px;border-top:1px dashed #000;padding-top:4px"><span>TOTAL</span><span>${s.currency || 'Ks'} ${fmtNum(sale.total)}</span></div>
       <div style="display:flex;justify-content:space-between;margin-top:4px"><span>Payment</span><span>${escapeHtml(sale.paymentMethod || '—')}</span></div>
       <div style="display:flex;justify-content:space-between"><span>Received</span><span>${fmtNum(sale.amountReceived)}</span></div>
       <div style="display:flex;justify-content:space-between"><span>Change</span><span>${fmtNum(sale.changeDue)}</span></div>
-    </div>
-    <hr/>
-    <p class="r-center" style="font-size:10px">${escapeHtml(s.receiptFooter || 'Thank you for shopping with us!')}</p>
+    </div><hr/><p class="r-center" style="font-size:10px">${escapeHtml(s.receiptFooter || 'Thank you for shopping with us!')}</p>
   `;
 }
 
-$('close-receipt-x').addEventListener('click', () => closeModal('receipt-modal'));
-$$('#receipt-modal [data-close-receipt]').forEach(el => {
-  el.addEventListener('click', () => closeModal('receipt-modal'));
-});
-$('new-sale-btn').addEventListener('click', () => {
-  closeModal('receipt-modal');
-  navigateTo('pos');
-});
-$('print-receipt-btn').addEventListener('click', printReceipt);
+$('close-receipt-x')?.addEventListener('click', () => closeModal('receipt-modal'));
+$$('#receipt-modal [data-close-receipt]').forEach(el => el.addEventListener('click', () => closeModal('receipt-modal')));
+$('new-sale-btn')?.addEventListener('click', () => { closeModal('receipt-modal'); navigateTo('pos'); });
+$('print-receipt-btn')?.addEventListener('click', printReceipt);
 
 function printReceipt() {
   const content = $('receipt-content');
   if (!content) return;
   const win = window.open('', '_blank', 'width=420,height=640');
   if (!win) { toast('Please allow popups to print the receipt.', 'error'); return; }
-  win.document.write(`
-    <!DOCTYPE html>
-    <html>
-    <head>
-      <title>Receipt</title>
-      <style>
-        @page { size: 80mm auto; margin: 0; }
-        * { box-sizing: border-box; }
-        body { font-family: 'Courier New', ui-monospace, monospace; font-size: 12px; line-height: 1.45; margin: 0; padding: 4mm; width: 80mm; color: #000; }
-        h2 { font-size: 15px; font-weight: 800; margin: 0 0 2px; letter-spacing: 0.5px; }
-        p { margin: 1px 0; }
-        hr { border: none; border-top: 1px dashed #000; margin: 6px 0; }
-        table { width: 100%; border-collapse: collapse; }
-        th, td { padding: 2px 0; font-size: 11px; vertical-align: top; }
-        .r-center { text-align: center; }
-        .r-right  { text-align: right; }
-        .r-bold   { font-weight: 700; }
-      </style>
-    </head>
-    <body>${content.innerHTML}</body>
-    </html>
-  `);
+  win.document.write(`<!DOCTYPE html><html><head><title>Receipt</title><style>@page{size:80mm auto;margin:0}*{box-sizing:border-box}body{font-family:'Courier New',ui-monospace,monospace;font-size:12px;line-height:1.45;margin:0;padding:4mm;width:80mm;color:#000}h2{font-size:15px;font-weight:800;margin:0 0 2px}p{margin:1px 0}hr{border:none;border-top:1px dashed #000;margin:6px 0}table{width:100%;border-collapse:collapse}th,td{padding:2px 0;font-size:11px;vertical-align:top}.r-center{text-align:center}.r-right{text-align:right}.r-bold{font-weight:700}</style></head><body>${content.innerHTML}</body></html>`);
   win.document.close();
-  win.onload = () => {
-    win.focus();
-    win.print();
-    setTimeout(() => win.close(), 400);
-  };
+  win.onload = () => { win.focus(); win.print(); setTimeout(() => win.close(), 400); };
 }
 
 // ============================================================
-// SHORTCUTS MODAL
+// SHORTCUTS, INVENTORY, SALES, USERS, SETTINGS, DASHBOARD, SEED
 // ============================================================
-$('shortcuts-btn').addEventListener('click', () => openModal('shortcuts-modal'));
-$('close-shortcuts-x').addEventListener('click', () => closeModal('shortcuts-modal'));
-$$('#shortcuts-modal [data-close-shortcuts]').forEach(el => {
-  el.addEventListener('click', () => closeModal('shortcuts-modal'));
-});
+$('shortcuts-btn')?.addEventListener('click', () => openModal('shortcuts-modal'));
+$('close-shortcuts-x')?.addEventListener('click', () => closeModal('shortcuts-modal'));
+$$('#shortcuts-modal [data-close-shortcuts]').forEach(el => el.addEventListener('click', () => closeModal('shortcuts-modal')));
 
-// ============================================================
-// INVENTORY (Admin)
-// ============================================================
-$('add-product-btn').addEventListener('click', () => openProductForm());
-$('inventory-search').addEventListener('input', renderInventory);
+$('add-product-btn')?.addEventListener('click', () => openProductForm());
+$('inventory-search')?.addEventListener('input', renderInventory);
 
 function renderInventory() {
   const tbody = $('inventory-tbody');
   const empty = $('inventory-empty');
-  const filter = $('inventory-search').value.trim().toLowerCase();
-
-  const list = state.products.filter(p => {
-    if (!filter) return true;
-    return (p.name || '').toLowerCase().includes(filter)
-        || (p.barcode || '').toLowerCase().includes(filter)
-        || (p.category || '').toLowerCase().includes(filter);
-  });
-
-  $('inventory-count').textContent = `${state.products.length} product${state.products.length === 1 ? '' : 's'}`;
-
-  if (list.length === 0) {
-    tbody.innerHTML = '';
-    empty.classList.remove('hidden');
-    return;
-  }
+  if (!tbody || !empty) return;
+  const filter = ($('inventory-search')?.value || '').trim().toLowerCase();
+  const list = state.products.filter(p => !filter || (p.name || '').toLowerCase().includes(filter) || (p.barcode || '').toLowerCase().includes(filter) || (p.category || '').toLowerCase().includes(filter));
+  if ($('inventory-count')) $('inventory-count').textContent = `${state.products.length} product${state.products.length === 1 ? '' : 's'}`;
+  if (list.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
   empty.classList.add('hidden');
-
   tbody.innerHTML = list.map(p => {
     const low = (p.stock || 0) <= (p.lowStockThreshold || 10);
-    return `
-      <tr class="${low ? 'bg-amber-50' : ''}">
-        <td class="px-4 py-3 font-mono text-xs text-slate-600">${escapeHtml(p.barcode || '—')}</td>
-        <td class="px-4 py-3">
-          <p class="font-bold text-slate-800">${escapeHtml(p.name || '—')}</p>
-          ${low ? '<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-700">Low Stock</span>' : ''}
-        </td>
-        <td class="px-4 py-3 text-slate-600">${escapeHtml(p.category || '—')}</td>
-        <td class="px-4 py-3 text-right tabular-nums text-slate-600">${fmtNum(p.costPrice)}</td>
-        <td class="px-4 py-3 text-right font-bold tabular-nums text-slate-800">${fmtNum(p.sellingPrice)}</td>
-        <td class="px-4 py-3 text-center">
-          <span class="rounded-md px-2 py-1 text-xs font-bold tabular-nums ${low ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700'}">
-            ${fmtNum(p.stock)}
-          </span>
-        </td>
-        <td class="px-4 py-3 text-slate-600">${escapeHtml(p.unit || '—')}</td>
-        <td class="px-4 py-3">
-          <div class="flex justify-end gap-1.5">
-            <button data-action="edit" data-id="${p.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">Edit</button>
-            <button data-action="delete" data-id="${p.id}" class="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-50">Delete</button>
-          </div>
-        </td>
-      </tr>
-    `;
+    return `<tr class="${low ? 'bg-amber-50' : ''}"><td class="px-4 py-3 font-mono text-xs text-slate-600">${escapeHtml(p.barcode || '—')}</td><td class="px-4 py-3"><p class="font-bold text-slate-800">${escapeHtml(p.name || '—')}</p>${low ? '<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-700">Low Stock</span>' : ''}</td><td class="px-4 py-3 text-slate-600">${escapeHtml(p.category || '—')}</td><td class="px-4 py-3 text-right tabular-nums text-slate-600">${fmtNum(p.costPrice)}</td><td class="px-4 py-3 text-right font-bold tabular-nums text-slate-800">${fmtNum(p.sellingPrice)}</td><td class="px-4 py-3 text-center"><span class="rounded-md px-2 py-1 text-xs font-bold tabular-nums ${low ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700'}">${fmtNum(p.stock)}</span></td><td class="px-4 py-3 text-slate-600">${escapeHtml(p.unit || '—')}</td><td class="px-4 py-3"><div class="flex justify-end gap-1.5"><button data-action="edit" data-id="${p.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Edit</button><button data-action="delete" data-id="${p.id}" class="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50">Delete</button></div></td></tr>`;
   }).join('');
-
-  tbody.querySelectorAll('[data-action="edit"]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const p = state.products.find(x => x.id === btn.dataset.id);
-      if (p) openProductForm(p);
-    });
-  });
-  tbody.querySelectorAll('[data-action="delete"]').forEach(btn => {
-    btn.addEventListener('click', () => deleteProduct(btn.dataset.id));
-  });
+  tbody.querySelectorAll('[data-action="edit"]').forEach(btn => btn.addEventListener('click', () => { const p = state.products.find(x => x.id === btn.dataset.id); if (p) openProductForm(p); }));
+  tbody.querySelectorAll('[data-action="delete"]').forEach(btn => btn.addEventListener('click', () => deleteProduct(btn.dataset.id)));
 }
 
 function openProductForm(product = null) {
@@ -1309,210 +1317,93 @@ function openProductForm(product = null) {
   $('product-unit').value = product?.unit || 'pcs';
   $('product-error').classList.add('hidden');
   openModal('product-modal');
-  setTimeout(() => $('product-barcode').focus(), 80);
+  setTimeout(() => $('product-barcode')?.focus(), 80);
 }
 
-['product-cancel-btn', 'product-close-x'].forEach(id => {
-  $(id).addEventListener('click', () => closeModal('product-modal'));
-});
-$$('#product-modal [data-close-product]').forEach(el => {
-  el.addEventListener('click', () => closeModal('product-modal'));
-});
+['product-cancel-btn', 'product-close-x'].forEach(id => $(id)?.addEventListener('click', () => closeModal('product-modal')));
+$$('#product-modal [data-close-product]').forEach(el => el.addEventListener('click', () => closeModal('product-modal')));
 
-$('product-form').addEventListener('submit', async (e) => {
+$('product-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = $('product-id').value;
   const data = {
-    barcode: $('product-barcode').value.trim(),
-    name: $('product-name').value.trim(),
-    category: $('product-category').value,
-    costPrice: parseFloat($('product-cost').value) || 0,
-    sellingPrice: parseFloat($('product-price').value) || 0,
-    stock: parseInt($('product-stock').value, 10) || 0,
-    lowStockThreshold: parseInt($('product-threshold').value, 10) || 10,
-    unit: $('product-unit').value.trim() || 'pcs',
-    updatedAt: serverTimestamp()
+    barcode: $('product-barcode').value.trim(), name: $('product-name').value.trim(), category: $('product-category').value,
+    costPrice: parseFloat($('product-cost').value) || 0, sellingPrice: parseFloat($('product-price').value) || 0,
+    stock: parseInt($('product-stock').value, 10) || 0, lowStockThreshold: parseInt($('product-threshold').value, 10) || 10,
+    unit: $('product-unit').value.trim() || 'pcs', updatedAt: serverTimestamp()
   };
-
-  if (!data.barcode || !data.name) {
-    showProductError('Barcode and name are required.');
-    return;
+  if (!data.barcode || !data.name) { $('product-error').textContent = 'Barcode and name are required.'; $('product-error').classList.remove('hidden'); return; }
+  if (state.products.some(p => p.barcode === data.barcode && p.id !== id)) {
+    $('product-error').textContent = `Barcode "${data.barcode}" is already in use.`; $('product-error').classList.remove('hidden'); return;
   }
-  if (data.sellingPrice < data.costPrice && data.costPrice > 0) {
-    const ok = await showConfirm('Selling price is below cost', 'Continue anyway?');
-    if (!ok) return;
-  }
-
-  const dup = state.products.find(p => p.barcode === data.barcode && p.id !== id);
-  if (dup) {
-    showProductError(`Barcode "${data.barcode}" already belongs to "${dup.name}".`);
-    return;
-  }
-
   $('product-save-btn').disabled = true;
   try {
-    if (id) {
-      await updateDoc(tenantDoc('products', id), data);
-      toast('Product updated.', 'success');
-    } else {
-      data.createdAt = serverTimestamp();
-      await addDoc(tenantCol('products'), data);
-      toast('Product added.', 'success');
-    }
+    if (id) { await updateDoc(tenantDoc('products', id), data); toast('Product updated.', 'success'); }
+    else { data.createdAt = serverTimestamp(); await addDoc(tenantCol('products'), data); toast('Product added.', 'success'); }
     closeModal('product-modal');
-  } catch (err) {
-    console.error(err);
-    showProductError(err.message || 'Save failed.');
-  } finally {
-    $('product-save-btn').disabled = false;
-  }
+  } catch (err) { $('product-error').textContent = err.message || 'Save failed.'; $('product-error').classList.remove('hidden'); }
+  finally { $('product-save-btn').disabled = false; }
 });
-
-function showProductError(msg) {
-  const box = $('product-error');
-  box.textContent = msg;
-  box.classList.remove('hidden');
-}
 
 async function deleteProduct(id) {
   const p = state.products.find(x => x.id === id);
-  if (!p) return;
-  const ok = await showConfirm('Delete product?', `"${p.name}" will be permanently removed from inventory.`);
-  if (!ok) return;
-  try {
-    await deleteDoc(tenantDoc('products', id));
-    toast('Product deleted.', 'success');
-  } catch (err) {
-    toast('Delete failed: ' + err.message, 'error');
-  }
+  if (!p || !(await showConfirm('Delete product?', `"${p.name}" will be removed.`))) return;
+  try { await deleteDoc(tenantDoc('products', id)); toast('Product deleted.', 'success'); }
+  catch (err) { toast('Delete failed: ' + err.message, 'error'); }
 }
 
-// ============================================================
-// SALES HISTORY & REPORTS (Tenant-scoped)
-// ============================================================
-$('sales-refresh-btn').addEventListener('click', loadSales);
-$('export-csv-btn').addEventListener('click', exportSalesCsv);
+$('sales-refresh-btn')?.addEventListener('click', loadSales);
+$('export-csv-btn')?.addEventListener('click', exportSalesCsv);
 
 function initSalesFilters() {
-  const now = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  $('sales-date-from').value = localIso;
-  $('sales-date-to').value = localIso;
+  const localIso = toLocalIsoDate(new Date());
+  if ($('sales-date-from')) $('sales-date-from').value = localIso;
+  if ($('sales-date-to')) $('sales-date-to').value = localIso;
 }
 
 async function loadSales() {
-  const fromStr = $('sales-date-from').value;
-  const toStr = $('sales-date-to').value;
-
-  const fromDate = fromStr ? startOfDay(new Date(fromStr)) : startOfDay(new Date());
-  const toDate = toStr ? endOfDay(new Date(toStr)) : endOfDay(new Date());
-
-  const scopeNote = $('sales-scope-note');
-  if (state.profile.role === 'cashier') {
-    scopeNote.textContent = 'Showing your sales from today (cashiers see own records only).';
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const localIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    $('sales-date-from').value = localIso;
-    $('sales-date-to').value = localIso;
-  } else {
-    scopeNote.textContent = `Showing sales from ${fmtDate(fromDate)} to ${fmtDate(toDate)}.`;
+  const fromDate = startOfDay(new Date(`${$('sales-date-from')?.value || toLocalIsoDate()}T00:00:00`));
+  const toDate = endOfDay(new Date(`${$('sales-date-to')?.value || toLocalIsoDate()}T00:00:00`));
+  if ($('sales-scope-note')) {
+    $('sales-scope-note').textContent = state.profile.role === 'cashier'
+      ? 'Showing your sales from today (cashiers see own records only).'
+      : `Showing sales from ${fmtDate(fromDate)} to ${fmtDate(toDate)}.`;
   }
-
   try {
-    const q = query(
-      tenantCol('sales'),
-      where('createdAt', '>=', Timestamp.fromDate(fromDate)),
-      where('createdAt', '<=', Timestamp.fromDate(toDate)),
-      orderBy('createdAt', 'desc'),
-      limit(500)
-    );
+    const q = query(tenantCol('sales'), where('createdAt', '>=', Timestamp.fromDate(fromDate)), where('createdAt', '<=', Timestamp.fromDate(toDate)), orderBy('createdAt', 'desc'), limit(500));
     const snap = await getDocs(q);
     let sales = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-    if (state.profile.role === 'cashier') {
-      sales = sales.filter(s => s.cashierUid === state.profile.uid);
-    }
-
-    const payFilter = $('sales-payment-filter').value;
-    if (payFilter !== 'all') {
-      sales = sales.filter(s => s.paymentMethod === payFilter);
-    }
-
-    const searchTerm = $('sales-search').value.trim().toLowerCase();
-    if (searchTerm) {
-      sales = sales.filter(s =>
-        (s.receiptNo || '').toLowerCase().includes(searchTerm)
-        || (s.cashierName || '').toLowerCase().includes(searchTerm)
-      );
-    }
-
+    if (state.profile.role === 'cashier') sales = sales.filter(s => s.cashierUid === state.profile.uid);
+    const payFilter = $('sales-payment-filter')?.value;
+    if (payFilter && payFilter !== 'all') sales = sales.filter(s => s.paymentMethod === payFilter);
+    const term = ($('sales-search')?.value || '').trim().toLowerCase();
+    if (term) sales = sales.filter(s => (s.receiptNo || '').toLowerCase().includes(term) || (s.cashierName || '').toLowerCase().includes(term));
     state.salesCache = sales;
     renderSalesTable(sales);
   } catch (err) {
     console.error(err);
-    if (err.code === 'failed-precondition') {
-      toast('Firestore index required. Check browser console for the link to create it.', 'error', 5000);
-    } else {
-      toast('Failed to load sales: ' + err.message, 'error');
-    }
+    toast(err.code === 'failed-precondition' ? 'Firestore index required. Check console.' : 'Failed to load sales: ' + err.message, 'error');
     state.salesCache = [];
     renderSalesTable([]);
   }
 }
 
-$('sales-date-from').addEventListener('change', loadSales);
-$('sales-date-to').addEventListener('change', loadSales);
-$('sales-payment-filter').addEventListener('change', loadSales);
-$('sales-search').addEventListener('input', debounce(loadSales, 300));
+['sales-date-from', 'sales-date-to', 'sales-payment-filter'].forEach(id => $(id)?.addEventListener('change', loadSales));
+$('sales-search')?.addEventListener('input', debounce(loadSales, 300));
 
 function renderSalesTable(sales) {
   const tbody = $('sales-tbody');
   const empty = $('sales-empty');
-
-  const totalCount = sales.length;
+  if (!tbody || !empty) return;
   const totalRevenue = sales.reduce((s, x) => s + (Number(x.total) || 0), 0);
-  const totalProfit = sales.reduce((s, x) => {
-    return s + (x.items || []).reduce((sum, it) =>
-      sum + ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0), 0);
-  }, 0);
-
-  $('sales-total-count').textContent = fmtNum(totalCount);
-  $('sales-total-revenue').textContent = fmtMoney(totalRevenue);
-  $('sales-total-profit').textContent = fmtMoney(totalProfit);
-
-  if (sales.length === 0) {
-    tbody.innerHTML = '';
-    empty.classList.remove('hidden');
-    return;
-  }
+  const totalProfit = sales.reduce((s, x) => s + (x.items || []).reduce((sum, it) => sum + ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0), 0), 0);
+  if ($('sales-total-count')) $('sales-total-count').textContent = fmtNum(sales.length);
+  if ($('sales-total-revenue')) $('sales-total-revenue').textContent = fmtMoney(totalRevenue);
+  if ($('sales-total-profit')) $('sales-total-profit').textContent = fmtMoney(totalProfit);
+  if (sales.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
   empty.classList.add('hidden');
-
-  tbody.innerHTML = sales.map(s => {
-    const itemCount = (s.items || []).reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-    return `
-      <tr class="hover:bg-slate-50">
-        <td class="px-4 py-3 font-mono text-xs font-bold text-slate-700">${escapeHtml(s.receiptNo || '—')}</td>
-        <td class="px-4 py-3 text-slate-600">${fmtDateTime(s.createdAt)}</td>
-        <td class="px-4 py-3 text-slate-600">${escapeHtml(s.cashierName || '—')}</td>
-        <td class="px-4 py-3 text-center tabular-nums text-slate-600">${itemCount}</td>
-        <td class="px-4 py-3">
-          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">${escapeHtml(s.paymentMethod || '—')}</span>
-        </td>
-        <td class="px-4 py-3 text-right font-extrabold tabular-nums text-slate-800">${fmtMoney(s.total)}</td>
-        <td class="px-4 py-3">
-          <div class="flex justify-end gap-1.5">
-            <button data-action="view" data-id="${s.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">Receipt</button>
-          </div>
-        </td>
-      </tr>
-    `;
-  }).join('');
-
-  tbody.querySelectorAll('[data-action="view"]').forEach(btn => {
-    btn.addEventListener('click', () => reprintSale(btn.dataset.id));
-  });
+  tbody.innerHTML = sales.map(s => `<tr class="hover:bg-slate-50"><td class="px-4 py-3 font-mono text-xs font-bold text-slate-700">${escapeHtml(s.receiptNo || '—')}</td><td class="px-4 py-3 text-slate-600">${fmtDateTime(s.createdAt)}</td><td class="px-4 py-3 text-slate-600">${escapeHtml(s.cashierName || '—')}</td><td class="px-4 py-3 text-center tabular-nums text-slate-600">${(s.items || []).reduce((sum, it) => sum + (Number(it.qty) || 0), 0)}</td><td class="px-4 py-3"><span class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">${escapeHtml(s.paymentMethod || '—')}</span></td><td class="px-4 py-3 text-right font-extrabold tabular-nums text-slate-800">${fmtMoney(s.total)}</td><td class="px-4 py-3"><div class="flex justify-end gap-1.5"><button data-action="view" data-id="${s.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Receipt</button></div></td></tr>`).join('');
+  tbody.querySelectorAll('[data-action="view"]').forEach(btn => btn.addEventListener('click', () => reprintSale(btn.dataset.id)));
 }
 
 async function reprintSale(saleId) {
@@ -1522,131 +1413,52 @@ async function reprintSale(saleId) {
     state.currentReceiptSale = { id: snap.id, ...snap.data() };
     renderReceipt(state.currentReceiptSale);
     openModal('receipt-modal');
-  } catch (err) {
-    toast('Could not load sale: ' + err.message, 'error');
-  }
+  } catch (err) { toast('Could not load sale: ' + err.message, 'error'); }
 }
 
 function exportSalesCsv() {
-  if (!isAdminRole(state.profile.role)) { toast('Only admins can export.', 'error'); return; }
-  const rows = state.salesCache;
-  if (rows.length === 0) { toast('No sales to export.', 'info'); return; }
-
+  if (!isAdminRole(state.profile.role)) return;
+  if (state.salesCache.length === 0) { toast('No sales to export.', 'info'); return; }
   const header = ['Receipt No', 'Date', 'Cashier', 'Payment', 'Subtotal', 'Discount', 'Tax', 'Total', 'Items', 'Profit'];
   const csvRows = [header.join(',')];
-
-  rows.forEach(s => {
+  state.salesCache.forEach(s => {
     const itemCount = (s.items || []).reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
-    const profit = (s.items || []).reduce((sum, it) =>
-      sum + ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0), 0);
-    const cols = [
-      s.receiptNo || '',
-      fmtDateTime(s.createdAt),
-      s.cashierName || '',
-      s.paymentMethod || '',
-      Number(s.subtotal) || 0,
-      Number(s.discount) || 0,
-      Number(s.tax) || 0,
-      Number(s.total) || 0,
-      itemCount,
-      profit
-    ].map(v => `"${String(v).replace(/"/g, '""')}"`);
-    csvRows.push(cols.join(','));
+    const profit = (s.items || []).reduce((sum, it) => sum + ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0), 0);
+    csvRows.push([s.receiptNo || '', fmtDateTime(s.createdAt), s.cashierName || '', s.paymentMethod || '', Number(s.subtotal) || 0, Number(s.discount) || 0, Number(s.tax) || 0, Number(s.total) || 0, itemCount, profit].map(v => `"${String(v).replace(/"/g, '""')}"`).join(','));
   });
-
   const blob = new Blob(['\ufeff' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `alexai-sales-${state.tenantId}-${new Date().toISOString().slice(0, 10)}.csv`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const a = document.createElement('a'); a.href = url; a.download = `alexai-sales-${state.tenantId}-${toLocalIsoDate()}.csv`;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
   toast('CSV exported.', 'success');
 }
 
-// ============================================================
-// USERS (Admin only — root users collection)
-// ============================================================
 let usersUnsub = null;
-
 function loadUsers() {
   if (usersUnsub) usersUnsub();
-  const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'));
-  usersUnsub = onSnapshot(q, (snap) => {
+  usersUnsub = onSnapshot(query(collection(db, 'users'), orderBy('createdAt', 'desc')), (snap) => {
     const users = snap.docs.map(d => ({ uid: d.id, ...d.data() }));
-    renderUsersTable(users);
-  }, (err) => {
-    console.error(err);
-    toast('Could not load users: ' + err.message, 'error');
-  });
-}
-
-function renderUsersTable(users) {
-  const tbody = $('users-tbody');
-  const empty = $('users-empty');
-  if (users.length === 0) {
-    tbody.innerHTML = '';
-    empty.classList.remove('hidden');
-    return;
-  }
-  empty.classList.add('hidden');
-
-  tbody.innerHTML = users.map(u => `
-    <tr class="hover:bg-slate-50">
-      <td class="px-4 py-3 font-bold text-slate-800">${escapeHtml(u.name || '—')}</td>
-      <td class="px-4 py-3 text-slate-600">${escapeHtml(u.email || '—')}</td>
-      <td class="px-4 py-3">
-        <span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${isAdminRole(u.role) ? 'bg-brand-100 text-brand-700' : 'bg-slate-100 text-slate-600'}">
-          ${escapeHtml(u.role || '—')}
-        </span>
-      </td>
-      <td class="px-4 py-3">
-        <span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${u.active !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}">
-          ${u.active !== false ? 'Active' : 'Disabled'}
-        </span>
-      </td>
-      <td class="px-4 py-3">
-        <div class="flex justify-end gap-1.5">
-          <button data-action="toggle" data-uid="${u.uid}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">
-            ${u.active !== false ? 'Disable' : 'Enable'}
-          </button>
-          <button data-action="edit" data-uid="${u.uid}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50">Edit</button>
-        </div>
-      </td>
-    </tr>
-  `).join('');
-
-  tbody.querySelectorAll('[data-action="toggle"]').forEach(btn => {
-    btn.addEventListener('click', () => toggleUserActive(btn.dataset.uid));
-  });
-  tbody.querySelectorAll('[data-action="edit"]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const u = users.find(x => x.uid === btn.dataset.uid);
-      if (u) openUserForm(u);
-    });
-  });
+    const tbody = $('users-tbody'); const empty = $('users-empty');
+    if (!tbody || !empty) return;
+    if (users.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
+    empty.classList.add('hidden');
+    tbody.innerHTML = users.map(u => `<tr class="hover:bg-slate-50"><td class="px-4 py-3 font-bold text-slate-800">${escapeHtml(u.name || '—')}</td><td class="px-4 py-3 text-slate-600">${escapeHtml(u.email || '—')}</td><td class="px-4 py-3"><span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${isAdminRole(u.role) ? 'bg-brand-100 text-brand-700' : 'bg-slate-100 text-slate-600'}">${escapeHtml(u.role || '—')}</span></td><td class="px-4 py-3"><span class="rounded-full px-2 py-0.5 text-[11px] font-bold ${u.active !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}">${u.active !== false ? 'Active' : 'Disabled'}</span></td><td class="px-4 py-3"><div class="flex justify-end gap-1.5"><button data-action="toggle" data-uid="${u.uid}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">${u.active !== false ? 'Disable' : 'Enable'}</button><button data-action="edit" data-uid="${u.uid}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50">Edit</button></div></td></tr>`).join('');
+    tbody.querySelectorAll('[data-action="toggle"]').forEach(btn => btn.addEventListener('click', () => toggleUserActive(btn.dataset.uid)));
+    tbody.querySelectorAll('[data-action="edit"]').forEach(btn => btn.addEventListener('click', () => { const u = users.find(x => x.uid === btn.dataset.uid); if (u) openUserForm(u); }));
+  }, (err) => toast('Could not load users: ' + err.message, 'error'));
 }
 
 async function toggleUserActive(uid) {
-  if (uid === state.profile.uid) {
-    toast('You cannot disable your own account.', 'error');
-    return;
-  }
+  if (uid === state.profile.uid) { toast('You cannot disable your own account.', 'error'); return; }
   try {
     const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) { toast('User not found.', 'error'); return; }
-    const current = snap.data().active !== false;
-    await updateDoc(doc(db, 'users', uid), { active: !current });
-    toast(!current ? 'User enabled.' : 'User disabled.', 'success');
-  } catch (err) {
-    toast('Failed: ' + err.message, 'error');
-  }
+    if (!snap.exists()) return;
+    await updateDoc(doc(db, 'users', uid), { active: !(snap.data().active !== false) });
+    toast('User updated.', 'success');
+  } catch (err) { toast('Failed: ' + err.message, 'error'); }
 }
 
-$('add-user-btn').addEventListener('click', () => openUserForm());
-
+$('add-user-btn')?.addEventListener('click', () => openUserForm());
 function openUserForm(user = null) {
   const isEdit = !!user;
   $('user-modal-title').textContent = isEdit ? 'Edit User' : 'Add User';
@@ -1660,32 +1472,19 @@ function openUserForm(user = null) {
   $('user-active-checkbox').checked = user ? (user.active !== false) : true;
   $('user-error').classList.add('hidden');
   openModal('user-modal');
-  setTimeout(() => $('user-name-input').focus(), 80);
+  setTimeout(() => $('user-name-input')?.focus(), 80);
 }
 
-['user-cancel-btn', 'user-close-x'].forEach(id => {
-  $(id).addEventListener('click', () => closeModal('user-modal'));
-});
-$$('#user-modal [data-close-user]').forEach(el => {
-  el.addEventListener('click', () => closeModal('user-modal'));
-});
+['user-cancel-btn', 'user-close-x'].forEach(id => $(id)?.addEventListener('click', () => closeModal('user-modal')));
+$$('#user-modal [data-close-user]').forEach(el => el.addEventListener('click', () => closeModal('user-modal')));
 
 function getSecondaryAuth() {
   if (state.secondaryAuth) return state.secondaryAuth;
-  const secondaryApp = initializeApp(firebaseConfig, 'ALEXAI-Secondary');
-  state.secondaryAuth = getAuth(secondaryApp);
+  state.secondaryAuth = getAuth(initializeApp(firebaseConfig, 'ALEXAI-Secondary'));
   return state.secondaryAuth;
 }
 
-async function createAuthUser(email, password) {
-  const sec = getSecondaryAuth();
-  const cred = await createUserWithEmailAndPassword(sec, email, password);
-  const uid = cred.user.uid;
-  await signOut(sec);
-  return uid;
-}
-
-$('user-form').addEventListener('submit', async (e) => {
+$('user-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   const uid = $('user-uid').value;
   const name = $('user-name-input').value.trim();
@@ -1693,57 +1492,23 @@ $('user-form').addEventListener('submit', async (e) => {
   const role = $('user-role-select').value;
   const active = $('user-active-checkbox').checked;
   const password = $('user-password-input').value;
-
-  if (!name || !email) { showUserError('Name and email are required.'); return; }
-  if (!uid && (!password || password.length < 6)) {
-    showUserError('Temporary password must be at least 6 characters.');
-    return;
-  }
-
+  if (!name || !email) { $('user-error').textContent = 'Name and email are required.'; $('user-error').classList.remove('hidden'); return; }
+  if (!uid && password.length < 6) { $('user-error').textContent = 'Password must be at least 6 characters.'; $('user-error').classList.remove('hidden'); return; }
   $('user-save-btn').disabled = true;
   try {
-    if (uid) {
-      await updateDoc(doc(db, 'users', uid), { name, role, active });
-      toast('User updated.', 'success');
-    } else {
-      let newUid;
-      try {
-        newUid = await createAuthUser(email, password);
-      } catch (err) {
-        if (err.code === 'auth/email-already-in-use') {
-          showUserError('That email is already registered in Firebase Auth.');
-          return;
-        }
-        throw err;
-      }
-      await setDoc(doc(db, 'users', newUid), {
-        name,
-        email,
-        role,
-        active,
-        allowedTenantIds: { [state.tenantId]: true },
-        createdAt: serverTimestamp()
-      });
+    if (uid) { await updateDoc(doc(db, 'users', uid), { name, role, active }); toast('User updated.', 'success'); }
+    else {
+      const sec = getSecondaryAuth();
+      const cred = await createUserWithEmailAndPassword(sec, email, password);
+      await signOut(sec);
+      await setDoc(doc(db, 'users', cred.user.uid), { name, email, role, active, allowedTenantIds: { [state.tenantId]: true }, createdAt: serverTimestamp() });
       toast('User created.', 'success');
     }
     closeModal('user-modal');
-  } catch (err) {
-    console.error(err);
-    showUserError(err.message || 'Save failed.');
-  } finally {
-    $('user-save-btn').disabled = false;
-  }
+  } catch (err) { $('user-error').textContent = err.message || 'Save failed.'; $('user-error').classList.remove('hidden'); }
+  finally { $('user-save-btn').disabled = false; }
 });
 
-function showUserError(msg) {
-  const box = $('user-error');
-  box.textContent = msg;
-  box.classList.remove('hidden');
-}
-
-// ============================================================
-// SETTINGS (Admin — Tenant-scoped)
-// ============================================================
 function populateSettingsForm() {
   const s = state.settings;
   $('store-name').value = s.storeName || '';
@@ -1753,138 +1518,65 @@ function populateSettingsForm() {
   $('store-footer').value = s.receiptFooter || '';
   $('tax-enabled').checked = !!s.taxEnabled;
   $('tax-rate').value = s.taxRate ?? 0;
-  $('settings-saved-note').classList.add('hidden');
+  $('settings-saved-note')?.classList.add('hidden');
 }
 
-$('settings-form').addEventListener('submit', async (e) => {
+$('settings-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const data = {
-    storeName: $('store-name').value.trim() || 'ALEXAI MiniMart',
-    address: $('store-address').value.trim(),
-    phone: $('store-phone').value.trim(),
-    currency: $('store-currency').value.trim() || 'Ks',
-    receiptFooter: $('store-footer').value.trim(),
-    taxEnabled: $('tax-enabled').checked,
-    taxRate: parseFloat($('tax-rate').value) || 0,
-    updatedAt: serverTimestamp()
-  };
-
   $('settings-save-btn').disabled = true;
   try {
-    await setDoc(tenantDoc('settings', 'store'), data, { merge: true });
-    $('settings-saved-note').classList.remove('hidden');
+    await setDoc(tenantDoc('settings', 'store'), {
+      storeName: $('store-name').value.trim() || 'ALEXAI MiniMart',
+      address: $('store-address').value.trim(),
+      phone: $('store-phone').value.trim(),
+      currency: $('store-currency').value.trim() || 'Ks',
+      receiptFooter: $('store-footer').value.trim(),
+      taxEnabled: $('tax-enabled').checked,
+      taxRate: parseFloat($('tax-rate').value) || 0,
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+    $('settings-saved-note')?.classList.remove('hidden');
     toast('Settings saved.', 'success');
-    setTimeout(() => $('settings-saved-note').classList.add('hidden'), 2500);
-  } catch (err) {
-    toast('Save failed: ' + err.message, 'error');
-  } finally {
-    $('settings-save-btn').disabled = false;
-  }
+    setTimeout(() => $('settings-saved-note')?.classList.add('hidden'), 2500);
+  } catch (err) { toast('Save failed: ' + err.message, 'error'); }
+  finally { $('settings-save-btn').disabled = false; }
 });
 
-// ============================================================
-// DASHBOARD (Tenant-scoped)
-// ============================================================
-$('dashboard-refresh-btn').addEventListener('click', loadDashboard);
+$('dashboard-refresh-btn')?.addEventListener('click', loadDashboard);
 
 async function loadDashboard() {
   if (!isAdminRole(state.profile.role)) return;
-
-  $('dashboard-date').textContent = new Date().toLocaleDateString('en-US', {
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
-  });
-
+  if ($('dashboard-date')) $('dashboard-date').textContent = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   const lowStock = state.products.filter(p => (p.stock || 0) <= (p.lowStockThreshold || 10));
-  $('kpi-lowstock').textContent = fmtNum(lowStock.length);
-
+  if ($('kpi-lowstock')) $('kpi-lowstock').textContent = fmtNum(lowStock.length);
   try {
-    const from = Timestamp.fromDate(startOfDay());
-    const to = Timestamp.fromDate(endOfDay());
-    const q = query(
-      tenantCol('sales'),
-      where('createdAt', '>=', from),
-      where('createdAt', '<=', to),
-      orderBy('createdAt', 'desc')
-    );
-    const snap = await getDocs(q);
+    const snap = await getDocs(query(tenantCol('sales'), where('createdAt', '>=', Timestamp.fromDate(startOfDay())), where('createdAt', '<=', Timestamp.fromDate(endOfDay())), orderBy('createdAt', 'desc')));
     const sales = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
     const totalSales = sales.reduce((s, x) => s + (Number(x.total) || 0), 0);
     let profit = 0;
-    sales.forEach(s => {
-      (s.items || []).forEach(it => {
-        profit += ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0);
-      });
-    });
-
-    $('kpi-sales').textContent = fmtMoney(totalSales);
-    $('kpi-orders').textContent = fmtNum(sales.length);
-    $('kpi-profit').textContent = fmtMoney(profit);
-
     const productSales = {};
-    sales.forEach(s => {
-      (s.items || []).forEach(it => {
-        if (!productSales[it.productId]) {
-          productSales[it.productId] = { name: it.name, qty: 0, revenue: 0 };
-        }
-        productSales[it.productId].qty += Number(it.qty) || 0;
-        productSales[it.productId].revenue += Number(it.subtotal) || 0;
-      });
-    });
-    const top = Object.values(productSales)
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
-
-    const topList = $('top-products-list');
-    if (top.length === 0) {
-      topList.innerHTML = '<div class="p-6 text-center text-sm text-slate-400">No sales yet today.</div>';
-    } else {
-      topList.innerHTML = top.map((p, idx) => `
-        <div class="flex items-center gap-3 px-3 py-2.5">
-          <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-100 text-sm font-extrabold text-brand-700">${idx + 1}</span>
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-sm font-bold text-slate-800">${escapeHtml(p.name)}</p>
-            <p class="text-xs text-slate-500">${fmtNum(p.qty)} sold</p>
-          </div>
-          <p class="shrink-0 text-sm font-extrabold tabular-nums text-emerald-600">${fmtMoney(p.revenue)}</p>
-        </div>
-      `).join('');
-    }
-
+    sales.forEach(s => (s.items || []).forEach(it => {
+      profit += ((Number(it.unitPrice) || 0) - (Number(it.costPrice) || 0)) * (Number(it.qty) || 0);
+      if (!productSales[it.productId]) productSales[it.productId] = { name: it.name, qty: 0, revenue: 0 };
+      productSales[it.productId].qty += Number(it.qty) || 0;
+      productSales[it.productId].revenue += Number(it.subtotal) || 0;
+    }));
+    if ($('kpi-sales')) $('kpi-sales').textContent = fmtMoney(totalSales);
+    if ($('kpi-orders')) $('kpi-orders').textContent = fmtNum(sales.length);
+    if ($('kpi-profit')) $('kpi-profit').textContent = fmtMoney(profit);
+    const top = Object.values(productSales).sort((a, b) => b.qty - a.qty).slice(0, 5);
+    if ($('top-products-list')) $('top-products-list').innerHTML = top.length === 0 ? '<div class="p-6 text-center text-sm text-slate-400">No sales yet today.</div>' : top.map((p, i) => `<div class="flex items-center gap-3 px-3 py-2.5"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-100 text-sm font-extrabold text-brand-700">${i + 1}</span><div class="min-w-0 flex-1"><p class="truncate text-sm font-bold text-slate-800">${escapeHtml(p.name)}</p><p class="text-xs text-slate-500">${fmtNum(p.qty)} sold</p></div><p class="shrink-0 text-sm font-extrabold tabular-nums text-emerald-600">${fmtMoney(p.revenue)}</p></div>`).join('');
     const recent = sales.slice(0, 10);
-    const recentList = $('recent-sales-list');
-    if (recent.length === 0) {
-      recentList.innerHTML = '<div class="p-6 text-center text-sm text-slate-400">No transactions yet.</div>';
-    } else {
-      recentList.innerHTML = recent.map(s => `
-        <button data-id="${s.id}" class="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-slate-50">
-          <div class="min-w-0 flex-1">
-            <p class="truncate font-mono text-xs font-bold text-slate-700">${escapeHtml(s.receiptNo || '—')}</p>
-            <p class="text-xs text-slate-500">${fmtDateTime(s.createdAt)} · ${escapeHtml(s.cashierName || '—')}</p>
-          </div>
-          <div class="text-right">
-            <p class="text-sm font-extrabold tabular-nums text-slate-800">${fmtMoney(s.total)}</p>
-            <p class="text-[10px] font-bold uppercase tracking-wide text-slate-400">${escapeHtml(s.paymentMethod || '')}</p>
-          </div>
-        </button>
-      `).join('');
-      recentList.querySelectorAll('button').forEach(btn => {
-        btn.addEventListener('click', () => reprintSale(btn.dataset.id));
-      });
+    if ($('recent-sales-list')) {
+      $('recent-sales-list').innerHTML = recent.length === 0 ? '<div class="p-6 text-center text-sm text-slate-400">No transactions yet.</div>' : recent.map(s => `<button data-id="${s.id}" class="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50"><div class="min-w-0 flex-1"><p class="truncate font-mono text-xs font-bold text-slate-700">${escapeHtml(s.receiptNo || '—')}</p><p class="text-xs text-slate-500">${fmtDateTime(s.createdAt)} · ${escapeHtml(s.cashierName || '—')}</p></div><div class="text-right"><p class="text-sm font-extrabold tabular-nums text-slate-800">${fmtMoney(s.total)}</p><p class="text-[10px] font-bold uppercase text-slate-400">${escapeHtml(s.paymentMethod || '')}</p></div></button>`).join('');
+      $('recent-sales-list').querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => reprintSale(btn.dataset.id)));
     }
   } catch (err) {
     console.error(err);
-    if (err.code === 'failed-precondition') {
-      toast('Firestore index required for dashboard. Check console for the link.', 'error', 5000);
-    } else {
-      toast('Could not load dashboard: ' + err.message, 'error');
-    }
+    toast(err.code === 'failed-precondition' ? 'Firestore index required for dashboard.' : 'Could not load dashboard: ' + err.message, 'error');
   }
 }
 
-// ============================================================
-// SEED SAMPLE PRODUCTS (Admin — Tenant-scoped)
-// ============================================================
 const SAMPLE_PRODUCTS = [
   { barcode: '8850001', name: 'Shwe Taung Drinking Water 500ml', category: 'Drinks',    costPrice: 250,   sellingPrice: 400,   stock: 120, lowStockThreshold: 20, unit: 'bottle' },
   { barcode: '8850002', name: 'Coca-Cola 330ml',                 category: 'Drinks',    costPrice: 700,   sellingPrice: 1000,  stock: 60,  lowStockThreshold: 12, unit: 'can' },
@@ -1900,46 +1592,27 @@ const SAMPLE_PRODUCTS = [
   { barcode: '8850012', name: 'Laundry Powder 1kg',              category: 'Household', costPrice: 3500,  sellingPrice: 4500,  stock: 30,  lowStockThreshold: 6,  unit: 'pack' }
 ];
 
-$('seed-products-btn').addEventListener('click', seedProducts);
-
+$('seed-products-btn')?.addEventListener('click', seedProducts);
 async function seedProducts() {
-  if (!isAdminRole(state.profile?.role)) return;
-  if (state.products.length > 0) {
-    toast('Products already exist. Seeding skipped.', 'info');
-    return;
-  }
-  const ok = await showConfirm('Seed sample products?', `This will add ${SAMPLE_PRODUCTS.length} sample items to your inventory.`);
-  if (!ok) return;
-
+  if (!isAdminRole(state.profile?.role) || state.products.length > 0) return;
+  if (!(await showConfirm('Seed sample products?', `Add ${SAMPLE_PRODUCTS.length} sample items?`))) return;
   $('seed-products-btn').disabled = true;
   try {
-    for (const p of SAMPLE_PRODUCTS) {
-      await addDoc(tenantCol('products'), {
-        ...p,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-    }
+    for (const p of SAMPLE_PRODUCTS) await addDoc(tenantCol('products'), { ...p, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
     toast(`${SAMPLE_PRODUCTS.length} products added.`, 'success');
-  } catch (err) {
-    toast('Seeding failed: ' + err.message, 'error');
-  } finally {
-    $('seed-products-btn').disabled = false;
-  }
+  } catch (err) { toast('Seeding failed: ' + err.message, 'error'); }
+  finally { $('seed-products-btn').disabled = false; }
 }
 
-// ============================================================
-// CONFIRM MODAL EVENTS
-// ============================================================
-$('confirm-ok-btn').addEventListener('click', () => resolveConfirm(true));
-$('confirm-cancel-btn').addEventListener('click', () => resolveConfirm(false));
-$$('#confirm-modal [data-close-confirm]').forEach(el => {
-  el.addEventListener('click', () => resolveConfirm(false));
-});
+$('confirm-ok-btn')?.addEventListener('click', () => resolveConfirm(true));
+$('confirm-cancel-btn')?.addEventListener('click', () => resolveConfirm(false));
+$$('#confirm-modal [data-close-confirm]').forEach(el => el.addEventListener('click', () => resolveConfirm(false)));
 
-// ============================================================
-// INIT
-// ============================================================
-initSalesFilters();
-updateTopbarClock();
-setInterval(updateTopbarClock, 30000);
+// Safety fallback: if Firebase auth takes too long, don't trap on spinner forever
+setTimeout(() => {
+  if ($('loading-overlay')?.style.display !== 'none' && !state.authUser) {
+    hideLoadingOverlay();
+    if ($('app-shell')) $('app-shell').style.display = 'none';
+    if ($('login-screen')) $('login-screen').style.display = 'flex';
+  }
+}, 5000);

@@ -629,14 +629,4 @@
   <!-- Temporary error catcher -->
   <script>
     window.addEventListener('error', e => {
-      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index:99999;overflow:auto">ERR: ' + e.message + '\n' + e.filename + ':' + e.lineno + '</pre>';
-    });
-    window.addEventListener('unhandledrejection', e => {
-      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index:99999;overflow:auto">REJ: ' + (e.reason && e.reason.message || e.reason) + '</pre>';
-    });
-  </script>
-
-  <!-- App module -->
-  <script type="module" src="./app.js"></script>
-</body>
-</html>
+      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index

@@ -133,6 +133,7 @@
       <nav id="nav-links" class="flex-1 space-y-1 overflow-y-auto px-3 py-4">
         <button data-nav="dashboard" class="nav-link"><span>Dashboard</span></button>
         <button data-nav="pos" class="nav-link"><span>Point of Sale</span></button>
+        <button data-nav="credit" class="nav-link"><span>Credit Book</span></button>
         <button data-nav="inventory" class="nav-link"><span>Inventory</span></button>
         <button data-nav="sales" class="nav-link"><span>Sales &amp; Reports</span></button>
         <button data-nav="users" class="nav-link"><span>Users</span></button>
@@ -288,6 +289,84 @@
           </div>
         </section>
 
+        <!-- CREDIT BOOK -->
+        <section id="view-credit" class="view" style="display:none">
+          <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-xl font-extrabold text-slate-800">Credit Book (အကြွေးစာရင်း)</h2>
+              <p id="credit-total-outstanding" class="text-sm font-semibold text-rose-600">Total Outstanding: 0 Ks</p>
+            </div>
+            <button id="credit-refresh-btn" type="button" class="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-bold text-slate-700 hover:bg-slate-50">Refresh</button>
+          </div>
+
+          <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <!-- Left: Add & List Customers -->
+            <div class="space-y-4 xl:col-span-4">
+              <form id="credit-add-customer-form" class="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <h3 class="text-sm font-extrabold text-slate-800">Add Customer</h3>
+                <input id="credit-new-name" type="text" placeholder="Customer name (e.g. Ko Min)" required
+                       class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <input id="credit-new-phone" type="text" placeholder="Phone (optional)"
+                       class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <button type="submit" class="w-full rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700">+ Add Customer</button>
+              </form>
+
+              <div class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                <div class="border-b border-slate-200 p-3">
+                  <input id="credit-search" type="text" placeholder="Search customer…"
+                         class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:border-brand-500" />
+                </div>
+                <div id="credit-customer-list" class="max-h-[52vh] divide-y divide-slate-100 overflow-y-auto"></div>
+                <div id="credit-customer-empty" class="hidden p-6 text-center text-sm text-slate-400">No customers yet.</div>
+              </div>
+            </div>
+
+            <!-- Right: Selected Customer Ledger -->
+            <div class="xl:col-span-8">
+              <div id="credit-detail-empty" class="rounded-2xl border-2 border-dashed border-slate-300 bg-white/60 p-10 text-center text-sm font-semibold text-slate-500">
+                Select a customer to view ledger or record credit/payment.
+              </div>
+
+              <div id="credit-detail-panel" class="hidden space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div>
+                    <h3 id="credit-selected-name" class="text-lg font-extrabold text-slate-800">—</h3>
+                    <p id="credit-selected-phone" class="text-xs text-slate-500">—</p>
+                  </div>
+                  <div class="text-right">
+                    <p class="text-xs font-bold uppercase text-slate-500">Current Balance</p>
+                    <p id="credit-selected-balance" class="text-2xl font-extrabold tabular-nums text-rose-600">0 Ks</p>
+                  </div>
+                </div>
+
+                <form id="credit-entry-form" class="grid grid-cols-1 gap-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-12">
+                  <input id="credit-entry-delta" type="number" step="1" placeholder="Amount (+12000 or -5000)" required
+                         class="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold sm:col-span-4" />
+                  <input id="credit-entry-note" type="text" placeholder="Note (e.g. WavePay, Cash)"
+                         class="rounded-xl border border-slate-300 px-3 py-2 text-sm sm:col-span-5" />
+                  <button type="submit" class="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-700 sm:col-span-3">Save Entry</button>
+                </form>
+
+                <div class="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  <table class="min-w-full divide-y divide-slate-200 text-sm">
+                    <thead class="bg-slate-50 text-xs font-bold uppercase text-slate-500">
+                      <tr>
+                        <th class="px-4 py-3 text-left">Date/Time</th>
+                        <th class="px-4 py-3 text-right">Delta</th>
+                        <th class="px-4 py-3 text-right">Balance After</th>
+                        <th class="px-4 py-3 text-left">Note</th>
+                        <th class="px-4 py-3 text-left">Staff</th>
+                      </tr>
+                    </thead>
+                    <tbody id="credit-entries-tbody" class="divide-y divide-slate-100"></tbody>
+                  </table>
+                  <div id="credit-entries-empty" class="hidden p-8 text-center text-sm text-slate-400">No entries yet.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- INVENTORY -->
         <section id="view-inventory" class="view" style="display:none">
           <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -373,182 +452,4 @@
 
         <!-- SETTINGS + SUBSCRIPTION -->
         <section id="view-settings" class="view" style="display:none">
-          <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
-            <form id="settings-form" class="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h2 class="text-lg font-extrabold text-slate-800">Store Settings</h2>
-              <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Store Name</label><input id="store-name" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
-              <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Address</label><input id="store-address" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
-              <div class="grid grid-cols-2 gap-3">
-                <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Phone</label><input id="store-phone" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
-                <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Currency</label><input id="store-currency" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
-              </div>
-              <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Receipt Footer</label><input id="store-footer" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
-              <div class="flex items-center gap-4">
-                <label class="flex items-center gap-2 text-sm font-semibold"><input id="tax-enabled" type="checkbox" class="h-4 w-4" /> Enable Tax</label>
-                <input id="tax-rate" type="number" step="0.1" min="0" class="w-28 rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-              </div>
-              <div class="flex items-center gap-3">
-                <button id="settings-save-btn" type="submit" class="rounded-xl bg-brand-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-brand-700">Save Settings</button>
-                <span id="settings-saved-note" class="hidden text-sm font-semibold text-emerald-600">Saved!</span>
-              </div>
-            </form>
-
-            <div class="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div class="flex items-center justify-between">
-                <h2 class="text-lg font-extrabold text-slate-800">Subscription Status</h2>
-                <span id="sub-status-badge" class="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">—</span>
-              </div>
-              <dl class="grid grid-cols-2 gap-3 text-sm">
-                <div><dt class="text-xs text-slate-500">Tenant</dt><dd id="sub-tenant-id" class="font-mono font-bold text-slate-800">—</dd></div>
-                <div><dt class="text-xs text-slate-500">Plan</dt><dd id="sub-plan" class="font-bold text-slate-800">—</dd></div>
-                <div><dt class="text-xs text-slate-500">Expires</dt><dd id="sub-expires" class="font-bold text-slate-800">—</dd></div>
-                <div><dt class="text-xs text-slate-500">Remaining</dt><dd id="sub-days-remaining" class="font-bold text-slate-800">—</dd></div>
-                <div><dt class="text-xs text-slate-500">Amount</dt><dd id="sub-amount" class="font-bold text-slate-800">—</dd></div>
-              </dl>
-              <p id="sub-notes" class="text-xs text-slate-500"></p>
-              <button id="open-subscription-modal-btn" type="button" class="hidden rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white hover:bg-slate-800">Manage Subscription</button>
-            </div>
-          </div>
-        </section>
-      </main>
-    </div>
-  </div>
-
-  <!-- MODALS -->
-  <div id="payment-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-      <div class="mb-4 flex items-center justify-between"><h3 class="text-lg font-extrabold">Payment</h3><button id="payment-cancel-x" class="text-slate-400">✕</button></div>
-      <p class="mb-3 text-2xl font-extrabold text-brand-600" id="payment-total">0</p>
-      <div id="payment-methods" class="mb-4 grid grid-cols-4 gap-2">
-        <button type="button" data-method="Cash" class="pay-method pay-method-selected rounded-xl border py-2 text-xs font-bold">Cash</button>
-        <button type="button" data-method="KPay" class="pay-method rounded-xl border py-2 text-xs font-bold">KPay</button>
-        <button type="button" data-method="WavePay" class="pay-method rounded-xl border py-2 text-xs font-bold">WavePay</button>
-        <button type="button" data-method="Card" class="pay-method rounded-xl border py-2 text-xs font-bold">Card</button>
-      </div>
-      <div id="payment-cash-fields" class="mb-4 space-y-2">
-        <input id="amount-received" type="number" placeholder="Amount received" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold" />
-        <div class="flex flex-wrap gap-1.5">
-          <button type="button" data-quick-cash="exact" class="quick-cash rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold">Exact</button>
-          <button type="button" data-quick-cash="1000" class="quick-cash rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold">+1,000</button>
-          <button type="button" data-quick-cash="5000" class="quick-cash rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold">+5,000</button>
-          <button type="button" data-quick-cash="10000" class="quick-cash rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold">+10,000</button>
-        </div>
-        <p class="text-sm text-slate-600">Change: <strong id="payment-change">0</strong></p>
-      </div>
-      <div id="payment-error" class="mb-3 hidden rounded-xl bg-rose-50 p-3 text-xs font-semibold text-rose-700"></div>
-      <div class="flex justify-end gap-2">
-        <button id="payment-cancel-btn" type="button" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
-        <button id="payment-confirm-btn" type="button" class="flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2 text-sm font-bold text-white">
-          <span id="payment-confirm-text">Confirm Payment</span>
-          <span id="payment-spinner" class="hidden h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent"></span>
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <div id="receipt-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
-      <div class="mb-3 flex items-center justify-between"><h3 class="font-extrabold">Receipt</h3><button id="close-receipt-x" class="text-slate-400">✕</button></div>
-      <div id="receipt-content" class="max-h-[60vh] overflow-y-auto rounded-xl border border-slate-200 p-3 font-mono text-xs"></div>
-      <div class="mt-4 flex gap-2">
-        <button id="print-receipt-btn" type="button" class="flex-1 rounded-xl bg-slate-900 py-2.5 text-sm font-bold text-white">Print</button>
-        <button id="new-sale-btn" type="button" class="flex-1 rounded-xl bg-brand-600 py-2.5 text-sm font-bold text-white">New Sale</button>
-      </div>
-    </div>
-  </div>
-
-  <div id="product-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <form id="product-form" class="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
-      <div class="flex items-center justify-between"><h3 id="product-modal-title" class="text-lg font-extrabold">Add Product</h3><button type="button" id="product-close-x" class="text-slate-400">✕</button></div>
-      <input id="product-id" type="hidden" />
-      <input id="product-barcode" type="text" placeholder="Barcode" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <input id="product-name" type="text" placeholder="Product Name" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <select id="product-category" class="w-full rounded-xl border px-3 py-2 text-sm"><option>Drinks</option><option>Snacks</option><option>Groceries</option><option>Household</option></select>
-      <div class="grid grid-cols-2 gap-2">
-        <input id="product-cost" type="number" placeholder="Cost Price" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="product-price" type="number" placeholder="Selling Price" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="product-stock" type="number" placeholder="Stock" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="product-threshold" type="number" placeholder="Low Stock Alert" class="rounded-xl border px-3 py-2 text-sm" />
-      </div>
-      <input id="product-unit" type="text" placeholder="Unit (pcs, bottle)" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <div id="product-error" class="hidden rounded-xl bg-rose-50 p-2.5 text-xs font-semibold text-rose-700"></div>
-      <div class="flex justify-end gap-2">
-        <button type="button" id="product-cancel-btn" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
-        <button id="product-save-btn" type="submit" class="rounded-xl bg-brand-600 px-5 py-2 text-sm font-bold text-white">Save</button>
-      </div>
-    </form>
-  </div>
-
-  <div id="user-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <form id="user-form" class="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
-      <div class="flex items-center justify-between"><h3 id="user-modal-title" class="text-lg font-extrabold">Add User</h3><button type="button" id="user-close-x" class="text-slate-400">✕</button></div>
-      <input id="user-uid" type="hidden" />
-      <input id="user-name-input" type="text" placeholder="Full Name" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <input id="user-email-input" type="email" placeholder="Email" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <div id="user-password-row"><input id="user-password-input" type="password" placeholder="Temporary Password (min 6)" class="w-full rounded-xl border px-3 py-2 text-sm" /></div>
-      <select id="user-role-select" class="w-full rounded-xl border px-3 py-2 text-sm"><option value="cashier">cashier</option><option value="admin">admin</option><option value="platform_admin">platform_admin</option></select>
-      <label class="flex items-center gap-2 text-sm font-semibold"><input id="user-active-checkbox" type="checkbox" checked /> Active</label>
-      <div id="user-error" class="hidden rounded-xl bg-rose-50 p-2.5 text-xs font-semibold text-rose-700"></div>
-      <div class="flex justify-end gap-2">
-        <button type="button" id="user-cancel-btn" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
-        <button id="user-save-btn" type="submit" class="rounded-xl bg-brand-600 px-5 py-2 text-sm font-bold text-white">Save</button>
-      </div>
-    </form>
-  </div>
-
-  <div id="subscription-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <form id="subscription-form" class="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
-      <div class="flex items-center justify-between"><h3 class="text-lg font-extrabold">Manage Subscription</h3><button type="button" id="subscription-close-x" class="text-slate-400">✕</button></div>
-      <select id="sub-plan-input" class="w-full rounded-xl border px-3 py-2 text-sm"><option value="monthly">monthly</option><option value="quarterly">quarterly</option><option value="yearly">yearly</option></select>
-      <select id="sub-status-input" class="w-full rounded-xl border px-3 py-2 text-sm"><option value="active">active</option><option value="grace">grace</option><option value="expired">expired</option></select>
-      <div class="grid grid-cols-2 gap-2">
-        <input id="sub-expires-input" type="date" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="sub-grace-input" type="number" min="0" placeholder="Grace days" class="rounded-xl border px-3 py-2 text-sm" />
-      </div>
-      <input id="sub-amount-input" type="number" min="0" placeholder="Amount" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <input id="sub-notes-input" type="text" placeholder="Notes" class="w-full rounded-xl border px-3 py-2 text-sm" />
-      <div id="subscription-error" class="hidden rounded-xl bg-rose-50 p-2.5 text-xs font-semibold text-rose-700"></div>
-      <div class="flex justify-end gap-2">
-        <button type="button" id="subscription-cancel-btn" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
-        <button id="subscription-save-btn" type="submit" class="rounded-xl bg-brand-600 px-5 py-2 text-sm font-bold text-white">Save</button>
-      </div>
-    </form>
-  </div>
-
-  <div id="shortcuts-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
-      <div class="mb-3 flex items-center justify-between"><h3 class="font-extrabold">Shortcuts</h3><button id="close-shortcuts-x" class="text-slate-400">✕</button></div>
-      <ul class="space-y-1.5 text-sm text-slate-600">
-        <li><strong>F2</strong>: Search / Barcode</li>
-        <li><strong>F4</strong>: Discount</li>
-        <li><strong>F8</strong>: Clear cart</li>
-        <li><strong>F9</strong>: Checkout</li>
-      </ul>
-    </div>
-  </div>
-
-  <div id="confirm-modal" class="fixed inset-0 z-[115] hidden items-center justify-center bg-slate-900/60 p-4">
-    <div class="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
-      <h3 id="confirm-title" class="text-base font-extrabold text-slate-800">Confirm</h3>
-      <p id="confirm-message" class="mt-1.5 text-sm text-slate-600"></p>
-      <div class="mt-4 flex justify-end gap-2">
-        <button id="confirm-cancel-btn" type="button" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
-        <button id="confirm-ok-btn" type="button" class="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white">OK</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Temporary error catcher -->
-  <script>
-    window.addEventListener('error', e => {
-      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index:99999;overflow:auto">ERR: ' + e.message + '\n' + e.filename + ':' + e.lineno + '</pre>';
-    });
-    window.addEventListener('unhandledrejection', e => {
-      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index:99999;overflow:auto">REJ: ' + (e.reason && e.reason.message || e.reason) + '</pre>';
-    });
-  </script>
-
-  <!-- App module -->
-  <script type="module" src="./app.js"></script>
-</body>
-</html>
+          <div class="grid grid-cols-1

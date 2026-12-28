@@ -3,7 +3,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-auth
 import { getFirestore } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
 
 export const firebaseConfig = {
-  apiKey: "YOUR_REAL_FIREBASE_WEB_API_KEY",
+  apiKey: "AIzaSyDJdxGDpHsHsW5UdS_BHBkwUTbxxx95bds",
   authDomain: "alexai-minimart.firebaseapp.com",
   projectId: "alexai-minimart",
   storageBucket: "alexai-minimart.firebasestorage.app",

@@ -46,6 +46,10 @@ const state = {
   settingsUnsub: null,       // settings listener unsubscribe
   subscriptionUnsub: null,   // subscription listener unsubscribe
   subscription: null,        // tenants/{tenantId}/subscription/meta
+  creditCustomers: [],       // live credit_customers array
+  creditCustomersUnsub: null,// credit_customers listener unsubscribe
+  creditEntriesUnsub: null,  // credit_entries listener unsubscribe
+  selectedCreditCustomerId: null,
   cart: [],                  // current order items
   discountType: 'percent',   // 'percent' | 'amount'
   taxEnabled: false,         // UI toggle
@@ -112,6 +116,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const NAV_ROLES = {
   dashboard: ['admin', 'platform_admin'],
   pos:       ['admin', 'platform_admin', 'cashier'],
+  credit:    ['admin', 'platform_admin', 'cashier'],
   inventory: ['admin', 'platform_admin'],
   sales:     ['admin', 'platform_admin', 'cashier'],
   users:     ['admin', 'platform_admin'],
@@ -121,6 +126,7 @@ const NAV_ROLES = {
 const VIEW_TITLES = {
   dashboard: 'Dashboard',
   pos:       'Point of Sale',
+  credit:    'Credit Book',
   inventory: 'Inventory',
   sales:     'Sales & Reports',
   users:     'Users',
@@ -613,10 +619,14 @@ onAuthStateChanged(auth, async (user) => {
       if (state.productsUnsub) { state.productsUnsub(); state.productsUnsub = null; }
       if (state.settingsUnsub) { state.settingsUnsub(); state.settingsUnsub = null; }
       if (state.subscriptionUnsub) { state.subscriptionUnsub(); state.subscriptionUnsub = null; }
+      if (state.creditCustomersUnsub) { state.creditCustomersUnsub(); state.creditCustomersUnsub = null; }
+      if (state.creditEntriesUnsub) { state.creditEntriesUnsub(); state.creditEntriesUnsub = null; }
       state.authUser = null;
       state.profile = null;
       state.tenantId = 'tenant_1';
       state.subscription = null;
+      state.creditCustomers = [];
+      state.selectedCreditCustomerId = null;
       state.cart = [];
       state.products = [];
       $('subscription-banner')?.classList.add('hidden');
@@ -753,6 +763,7 @@ function navigateTo(view) {
 
   if (view === 'dashboard')   loadDashboard();
   if (view === 'pos')         { renderCategoryPills(); renderProductGrid(); renderCart(); setTimeout(() => $('pos-search')?.focus(), 60); }
+  if (view === 'credit')      { initCreditBook(); }
   if (view === 'inventory')   renderInventory();
   if (view === 'sales')       { initSalesFilters(); loadSales(); }
   if (view === 'users')       loadUsers();
@@ -1452,7 +1463,7 @@ function initSalesFilters() {
 
 async function loadSales() {
   const fromDate = startOfDay(new Date(`${$('sales-date-from')?.value || toLocalIsoDate()}T00:00:00`));
-  const toDate = endOfDay(new Date(`${$('sales-date-to')?.value || toLocalIsoDate()}T00:00:00`));
+  const toDate = endOfDay(new Date(`${$('sales-date-to')?.value || toLocalIsoDate()}T23:59:59`));
   if ($('sales-scope-note')) {
     $('sales-scope-note').textContent = state.profile.role === 'cashier'
       ? 'Showing your sales from today (cashiers see own records only).'
@@ -1471,7 +1482,7 @@ async function loadSales() {
     renderSalesTable(sales);
   } catch (err) {
     console.error(err);
-    toast(err.code === 'failed-precondition' ? 'Firestore index required. Check console.' : 'Failed to load sales: ' + err.message, 'error');
+    toast(err.code === 'failed-precondition' ? 'Firestore index required for sales.' : 'Failed to load sales: ' + err.message, 'error');
     state.salesCache = [];
     renderSalesTable([]);
   }
@@ -1692,6 +1703,235 @@ async function seedProducts() {
   } catch (err) { toast('Seeding failed: ' + err.message, 'error'); }
   finally { $('seed-products-btn').disabled = false; }
 }
+
+// ============================================================
+// CREDIT BOOK (tenants/{tenantId}/credit_customers & credit_entries)
+// ============================================================
+function initCreditBook() {
+  if (!state.creditCustomersUnsub) {
+    startCreditCustomersListener();
+  } else {
+    renderCreditCustomers();
+  }
+  if (state.selectedCreditCustomerId) {
+    renderCreditDetailHeader();
+  }
+}
+
+function startCreditCustomersListener() {
+  if (state.creditCustomersUnsub) state.creditCustomersUnsub();
+  const q = query(tenantCol('credit_customers'), orderBy('name'));
+  state.creditCustomersUnsub = onSnapshot(q, (snap) => {
+    state.creditCustomers = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    renderCreditCustomers();
+    if (state.selectedCreditCustomerId) {
+      const stillExists = state.creditCustomers.find(c => c.id === state.selectedCreditCustomerId);
+      if (stillExists) renderCreditDetailHeader();
+      else {
+        state.selectedCreditCustomerId = null;
+        if (state.creditEntriesUnsub) { state.creditEntriesUnsub(); state.creditEntriesUnsub = null; }
+        $('credit-detail-panel')?.classList.add('hidden');
+        $('credit-detail-empty')?.classList.remove('hidden');
+      }
+    }
+  }, (err) => {
+    console.error(err);
+    toast('Failed to load credit customers: ' + err.message, 'error');
+  });
+}
+
+function renderCreditCustomers() {
+  const listEl = $('credit-customer-list');
+  const emptyEl = $('credit-customer-empty');
+  const totalEl = $('credit-total-outstanding');
+  if (!listEl || !emptyEl) return;
+
+  const totalOutstanding = state.creditCustomers.reduce((s, c) => s + (Number(c.balance) || 0), 0);
+  if (totalEl) totalEl.textContent = `Total Outstanding: ${fmtMoney(totalOutstanding)}`;
+
+  const term = ($('credit-search')?.value || '').trim().toLowerCase();
+  const filtered = state.creditCustomers.filter(c => {
+    if (!term) return true;
+    return (c.name || '').toLowerCase().includes(term) || (c.phone || '').toLowerCase().includes(term);
+  });
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.classList.remove('hidden');
+    return;
+  }
+  emptyEl.classList.add('hidden');
+
+  listEl.innerHTML = filtered.map(c => {
+    const active = c.id === state.selectedCreditCustomerId;
+    const bal = Number(c.balance) || 0;
+    return `
+      <button type="button" data-cid="${c.id}"
+              class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition ${active ? 'bg-brand-50' : 'hover:bg-slate-50'}">
+        <div class="min-w-0">
+          <p class="truncate text-sm font-bold ${active ? 'text-brand-700' : 'text-slate-800'}">${escapeHtml(c.name || 'Unnamed')}</p>
+          <p class="truncate text-xs text-slate-500">${escapeHtml(c.phone || '—')}</p>
+        </div>
+        <span class="shrink-0 text-sm font-extrabold tabular-nums ${bal > 0 ? 'text-rose-600' : 'text-emerald-600'}">
+          ${fmtMoney(bal)}
+        </span>
+      </button>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('button[data-cid]').forEach(btn => {
+    btn.addEventListener('click', () => selectCreditCustomer(btn.dataset.cid));
+  });
+}
+
+function selectCreditCustomer(customerId) {
+  state.selectedCreditCustomerId = customerId;
+  renderCreditCustomers();
+  renderCreditDetailHeader();
+  $('credit-detail-empty')?.classList.add('hidden');
+  $('credit-detail-panel')?.classList.remove('hidden');
+  startCreditEntriesListener(customerId);
+}
+
+function renderCreditDetailHeader() {
+  const c = state.creditCustomers.find(x => x.id === state.selectedCreditCustomerId);
+  if (!c) return;
+  const bal = Number(c.balance) || 0;
+  if ($('credit-selected-name')) $('credit-selected-name').textContent = c.name || '—';
+  if ($('credit-selected-phone')) $('credit-selected-phone').textContent = c.phone || 'No phone';
+  const balEl = $('credit-selected-balance');
+  if (balEl) {
+    balEl.textContent = fmtMoney(bal);
+    balEl.className = `text-2xl font-extrabold tabular-nums ${bal > 0 ? 'text-rose-600' : 'text-emerald-600'}`;
+  }
+}
+
+function startCreditEntriesListener(customerId) {
+  if (state.creditEntriesUnsub) state.creditEntriesUnsub();
+  const q = query(
+    tenantCol('credit_entries'),
+    where('customerId', '==', customerId),
+    orderBy('createdAt', 'desc'),
+    limit(100)
+  );
+  state.creditEntriesUnsub = onSnapshot(q, (snap) => {
+    const entries = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const tbody = $('credit-entries-tbody');
+    const empty = $('credit-entries-empty');
+    if (!tbody || !empty) return;
+
+    if (entries.length === 0) {
+      tbody.innerHTML = '';
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+
+    tbody.innerHTML = entries.map(e => {
+      const delta = Number(e.delta) || 0;
+      const isAdd = delta >= 0;
+      return `
+        <tr class="hover:bg-slate-50">
+          <td class="px-4 py-3 text-slate-600">${fmtDateTime(e.createdAt)}</td>
+          <td class="px-4 py-3 text-right font-bold tabular-nums ${isAdd ? 'text-rose-600' : 'text-emerald-600'}">
+            ${isAdd ? '+' : ''}${fmtNum(delta)}
+          </td>
+          <td class="px-4 py-3 text-right font-extrabold tabular-nums text-slate-800">${fmtNum(e.balanceAfter)}</td>
+          <td class="px-4 py-3 text-slate-600">${escapeHtml(e.note || '—')}</td>
+          <td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(e.createdByName || '—')}</td>
+        </tr>
+      `;
+    }).join('');
+  }, (err) => {
+    console.error(err);
+    toast(err.code === 'failed-precondition' ? 'Firestore index required for credit_entries.' : 'Failed to load entries: ' + err.message, 'error');
+  });
+}
+
+async function adjustCustomerCredit(customerId, delta, note = '', receiptNo = '') {
+  const numDelta = Number(delta);
+  if (!Number.isFinite(numDelta) || numDelta === 0) {
+    throw new Error('Amount must be a non-zero number.');
+  }
+  const custRef = tenantDoc('credit_customers', customerId);
+  const entryRef = doc(tenantCol('credit_entries'));
+
+  await runTransaction(db, async (tx) => {
+    const custSnap = await tx.get(custRef);
+    if (!custSnap.exists()) throw new Error('Customer not found.');
+    const data = custSnap.data();
+    const currentBal = Number(data.balance) || 0;
+    const balanceAfter = currentBal + numDelta;
+
+    tx.update(custRef, {
+      balance: balanceAfter,
+      updatedAt: serverTimestamp()
+    });
+
+    tx.set(entryRef, {
+      customerId,
+      customerName: data.name || '',
+      delta: numDelta,
+      balanceAfter,
+      note: note.trim(),
+      receiptNo: receiptNo || '',
+      createdByUid: state.profile?.uid || '',
+      createdByName: state.profile?.name || state.authUser?.email || 'Unknown',
+      createdAt: serverTimestamp()
+    });
+  });
+}
+
+$('credit-search')?.addEventListener('input', renderCreditCustomers);
+$('credit-refresh-btn')?.addEventListener('click', () => {
+  startCreditCustomersListener();
+  if (state.selectedCreditCustomerId) startCreditEntriesListener(state.selectedCreditCustomerId);
+});
+
+$('credit-add-customer-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('credit-new-name').value.trim();
+  const phone = $('credit-new-phone').value.trim();
+  if (!name) return;
+
+  try {
+    const ref = await addDoc(tenantCol('credit_customers'), {
+      name,
+      phone,
+      balance: 0,
+      updatedAt: serverTimestamp()
+    });
+    $('credit-new-name').value = '';
+    $('credit-new-phone').value = '';
+    toast(`Customer "${name}" added.`, 'success');
+    selectCreditCustomer(ref.id);
+  } catch (err) {
+    toast('Failed to add customer: ' + err.message, 'error');
+  }
+});
+
+$('credit-entry-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!state.selectedCreditCustomerId) {
+    toast('Please select a customer first.', 'info');
+    return;
+  }
+  const delta = parseFloat($('credit-entry-delta').value);
+  const note = $('credit-entry-note').value.trim();
+  if (!Number.isFinite(delta) || delta === 0) {
+    toast('Enter a valid amount (e.g. 12000 or -5000).', 'error');
+    return;
+  }
+
+  try {
+    await adjustCustomerCredit(state.selectedCreditCustomerId, delta, note);
+    $('credit-entry-delta').value = '';
+    $('credit-entry-note').value = '';
+    toast('Credit entry saved.', 'success');
+  } catch (err) {
+    toast('Failed to save entry: ' + err.message, 'error');
+  }
+});
 
 $('confirm-ok-btn')?.addEventListener('click', () => resolveConfirm(true));
 $('confirm-cancel-btn')?.addEventListener('click', () => resolveConfirm(false));

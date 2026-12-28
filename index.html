@@ -40,7 +40,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
   <!-- App styles -->
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=17" />
 </head>
 
 <body class="bg-slate-100 font-sans text-slate-800 antialiased">
@@ -628,5 +628,22 @@
 
   <!-- Temporary error catcher -->
   <script>
-    window.addEventListener('error', e => {
-      document.body.innerHTML += '<pre style="color:red;background:#fff;padding:12px;position:fixed;inset:0;z-index
+    window.addEventListener('error', (e) => {
+      const el = document.getElementById('loading-overlay');
+      if (el) {
+        el.style.display = 'flex';
+        el.innerHTML = '<div style="color:#fda4af;padding:20px;font-family:monospace;white-space:pre-wrap;max-width:90vw">ERR: ' + (e.message || e.error || 'Unknown error') + '</div>';
+      }
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const el = document.getElementById('loading-overlay');
+      if (el) {
+        el.style.display = 'flex';
+        el.innerHTML = '<div style="color:#fda4af;padding:20px;font-family:monospace;white-space:pre-wrap;max-width:90vw">REJ: ' + (e.reason?.message || e.reason || 'Promise rejected') + '</div>';
+      }
+    });
+  </script>
+
+  <script type="module" src="./app.js?v=17"></script>
+</body>
+</html>

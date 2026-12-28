@@ -40,7 +40,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
   <!-- App styles -->
-  <link rel="stylesheet" href="./styles.css?v=17" />
+  <link rel="stylesheet" href="./styles.css?v=19" />
 </head>
 
 <body class="bg-slate-100 font-sans text-slate-800 antialiased">
@@ -520,6 +520,34 @@
         <select id="payment-credit-customer" class="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800">
           <option value="">Select customer…</option>
         </select>
+
+        <!-- Combined Credit Summary + Pay Now -->
+        <div id="payment-credit-summary" class="hidden space-y-1.5 rounded-xl border border-amber-200 bg-white p-3 text-xs text-slate-700">
+          <div class="flex justify-between">
+            <span>အကြွေးဟောင်း (Previous Credit)</span>
+            <span id="credit-prev-balance" class="font-bold tabular-nums">Ks 0</span>
+          </div>
+          <div class="flex justify-between">
+            <span>ယနေ့ဝယ်တာ (Today's Purchase)</span>
+            <span id="credit-today-total" class="font-bold tabular-nums">Ks 0</span>
+          </div>
+          <div class="flex justify-between border-t border-amber-200 pt-1.5 text-sm font-extrabold text-slate-900">
+            <span>ပေါင်းစုအကြွေး (Total Due)</span>
+            <span id="credit-combined-total" class="tabular-nums text-rose-600">Ks 0</span>
+          </div>
+          <div class="pt-1">
+            <label for="payment-credit-pay-now" class="block text-[11px] font-bold text-slate-700">
+              ယခုပေးချေငွေ (Pay Now)
+            </label>
+            <input id="payment-credit-pay-now" type="number" min="0" step="any" placeholder="0"
+                   class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold tabular-nums text-slate-900 outline-none focus:border-brand-500" />
+          </div>
+          <div class="flex justify-between pt-1 text-xs font-bold">
+            <span>ကျန်အကြွေး (Remaining Due)</span>
+            <span id="credit-remaining-due" class="tabular-nums text-brand-700">Ks 0</span>
+          </div>
+        </div>
+
         <input id="payment-credit-note" type="text" placeholder="Note (optional, e.g. Monthly tab)"
                class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
       </div>
@@ -644,6 +672,6 @@
     });
   </script>
 
-  <script type="module" src="./app.js?v=17"></script>
+  <script type="module" src="./app.js?v=19"></script>
 </body>
 </html>

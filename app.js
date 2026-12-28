@@ -2037,11 +2037,13 @@ $('confirm-ok-btn')?.addEventListener('click', () => resolveConfirm(true));
 $('confirm-cancel-btn')?.addEventListener('click', () => resolveConfirm(false));
 $$('#confirm-modal [data-close-confirm]').forEach(el => el.addEventListener('click', () => resolveConfirm(false)));
 
-// Safety fallback: if Firebase auth takes too long, don't trap on spinner forever
+// Safety fallback: force-hide loading overlay so the UI never stays stuck
 setTimeout(() => {
-  if ($('loading-overlay')?.style.display !== 'none' && !state.authUser) {
+  if ($('loading-overlay')?.style.display !== 'none') {
     hideLoadingOverlay();
-    if ($('app-shell')) $('app-shell').style.display = 'none';
-    if ($('login-screen')) $('login-screen').style.display = 'flex';
+    if (!state.authUser) {
+      if ($('app-shell')) $('app-shell').style.display = 'none';
+      if ($('login-screen')) $('login-screen').style.display = 'flex';
+    }
   }
 }, 5000);

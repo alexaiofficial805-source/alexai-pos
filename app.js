@@ -1661,8 +1661,7 @@ $('product-form')?.addEventListener('submit', async (e) => {
   };
   if (!data.barcode || !data.name) { $('product-error').textContent = 'Barcode and name are required.'; $('product-error').classList.remove('hidden'); return; }
   if (state.products.some(p => p.barcode === data.barcode && p.id !== id)) {
-    $('product-error').textContent = `Barcode "${data.barcode}" is already in use.`; $('product-error').classList.remove('hidden'); return;
-  }
+    $('product-error').textContent = `Barcode "${data.barcode}" is already in use.`; $('product-error').classList.remove('hidden'); return; }
   $('product-save-btn').disabled = true;
   try {
     if (id) { await updateDoc(tenantDoc('products', id), data); toast('Product updated.', 'success'); }
@@ -2038,14 +2037,22 @@ function renderCreditDetailHeader() {
 
 function startCreditEntriesListener(customerId) {
   if (state.creditEntriesUnsub) state.creditEntriesUnsub();
+  // No composite index needed: filter by customerId, then sort by createdAt desc in memory
   const q = query(
     tenantCol('credit_entries'),
     where('customerId', '==', customerId),
-    orderBy('createdAt', 'desc'),
-    limit(100)
+    limit(200)
   );
   state.creditEntriesUnsub = onSnapshot(q, (snap) => {
-    const entries = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const entries = snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => {
+        const ta = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : (a.createdAt ? new Date(a.createdAt).getTime() : 0);
+        const tb = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : (b.createdAt ? new Date(b.createdAt).getTime() : 0);
+        return tb - ta;
+      })
+      .slice(0, 100);
+
     const tbody = $('credit-entries-tbody');
     const empty = $('credit-entries-empty');
     if (!tbody || !empty) return;
@@ -2074,7 +2081,7 @@ function startCreditEntriesListener(customerId) {
     }).join('');
   }, (err) => {
     console.error(err);
-    toast(err.code === 'failed-precondition' ? 'Firestore index required for credit_entries.' : 'Failed to load entries: ' + err.message, 'error');
+    toast('Failed to load entries: ' + err.message, 'error');
   });
 }
 

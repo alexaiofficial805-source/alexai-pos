@@ -40,7 +40,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
   <!-- App styles -->
-  <link rel="stylesheet" href="./styles.css?v=29" />
+  <link rel="stylesheet" href="./styles.css?v=30" />
 </head>
 
 <body class="bg-slate-100 font-sans text-slate-800 antialiased">
@@ -221,7 +221,6 @@
         <!-- POS -->
         <section id="view-pos" class="view" style="display:none">
           <div class="flex flex-col gap-5">
-            <!-- Top: Search + Categories + 9 Products + See More/Less -->
             <div class="flex min-w-0 flex-col gap-3">
               <div class="flex flex-col gap-2 sm:flex-row">
                 <div class="relative min-w-0 flex-1">
@@ -239,7 +238,6 @@
               <div id="product-grid-empty" class="hidden rounded-2xl border-2 border-dashed border-slate-300 bg-white/60 p-10 text-center">
                 <p class="text-sm font-semibold text-slate-500">No products found</p>
               </div>
-              <!-- See More / See Less Toggle -->
               <div id="pos-see-more-wrap" class="hidden pt-1 text-center">
                 <button id="pos-see-more-btn" type="button"
                         class="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-bold text-slate-700 shadow-sm transition hover:bg-slate-50">
@@ -248,7 +246,6 @@
               </div>
             </div>
 
-            <!-- Bottom: Full-width Current Order -->
             <div id="pos-cart-column" class="min-w-0">
               <div class="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div class="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3.5">
@@ -302,7 +299,6 @@
             </div>
           </div>
 
-          <!-- Floating Quick Checkout Bar -->
           <div id="floating-checkout-bar"
                class="fixed bottom-4 right-4 z-30 hidden items-center gap-3 rounded-2xl border border-slate-800 bg-slate-900/95 px-4 py-2.5 text-white shadow-2xl backdrop-blur">
             <div class="text-left leading-tight">
@@ -572,7 +568,6 @@
         <p class="text-sm text-slate-600">Change: <strong id="payment-change">0</strong></p>
       </div>
 
-      <!-- KPay / WavePay QR Panel -->
       <div id="payment-qr-fields" class="mb-4 hidden rounded-xl border border-sky-200 bg-sky-50/70 p-4 text-center">
         <p id="payment-qr-title" class="text-xs font-extrabold uppercase tracking-wider text-sky-900">QR Payment</p>
         <p id="payment-qr-account" class="mt-1 font-mono text-sm font-bold text-slate-800"></p>
@@ -592,29 +587,15 @@
         </select>
 
         <div id="payment-credit-summary" class="hidden space-y-1.5 rounded-xl border border-amber-200 bg-white p-3 text-xs text-slate-700">
-          <div class="flex justify-between">
-            <span>အကြွေးဟောင်း (Previous Credit)</span>
-            <span id="credit-prev-balance" class="font-bold tabular-nums">Ks 0</span>
-          </div>
-          <div class="flex justify-between">
-            <span>ယနေ့ဝယ်တာ (Today's Purchase)</span>
-            <span id="credit-today-total" class="font-bold tabular-nums">Ks 0</span>
-          </div>
-          <div class="flex justify-between border-t border-amber-200 pt-1.5 text-sm font-extrabold text-slate-900">
-            <span>ပေါင်းစုအကြွေး (Total Due)</span>
-            <span id="credit-combined-total" class="tabular-nums text-rose-600">Ks 0</span>
-          </div>
+          <div class="flex justify-between"><span>အကြွေးဟောင်း (Previous Credit)</span><span id="credit-prev-balance" class="font-bold tabular-nums">Ks 0</span></div>
+          <div class="flex justify-between"><span>ယနေ့ဝယ်တာ (Today's Purchase)</span><span id="credit-today-total" class="font-bold tabular-nums">Ks 0</span></div>
+          <div class="flex justify-between border-t border-amber-200 pt-1.5 text-sm font-extrabold text-slate-900"><span>ပေါင်းစုအကြွေး (Total Due)</span><span id="credit-combined-total" class="tabular-nums text-rose-600">Ks 0</span></div>
           <div class="pt-1">
-            <label for="payment-credit-pay-now" class="block text-[11px] font-bold text-slate-700">
-              ယခုပေးချေငွေ (Pay Now)
-            </label>
+            <label for="payment-credit-pay-now" class="block text-[11px] font-bold text-slate-700">ယခုပေးချေငွေ (Pay Now)</label>
             <input id="payment-credit-pay-now" type="number" min="0" step="any" placeholder="0"
                    class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold tabular-nums text-slate-900 outline-none focus:border-brand-500" />
           </div>
-          <div class="flex justify-between pt-1 text-xs font-bold">
-            <span>ကျန်အကြွေး (Remaining Due)</span>
-            <span id="credit-remaining-due" class="tabular-nums text-brand-700">Ks 0</span>
-          </div>
+          <div class="flex justify-between pt-1 text-xs font-bold"><span>ကျန်အကြွေး (Remaining Due)</span><span id="credit-remaining-due" class="tabular-nums text-brand-700">Ks 0</span></div>
         </div>
 
         <input id="payment-credit-note" type="text" placeholder="Note (optional, e.g. Monthly tab)"
@@ -731,21 +712,19 @@
   <script>
     window.addEventListener('error', (e) => {
       const el = document.getElementById('loading-overlay');
-      if (el) {
-        el.style.display = 'flex';
+      if (el && el.style.display === 'flex') {
         el.innerHTML = '<div style="color:#fda4af;padding:20px;font-family:monospace;white-space:pre-wrap;max-width:90vw">ERR: ' + (e.message || e.error || 'Unknown error') + '</div>';
       }
     });
     window.addEventListener('unhandledrejection', (e) => {
       const el = document.getElementById('loading-overlay');
-      if (el) {
-        el.style.display = 'flex';
+      if (el && el.style.display === 'flex') {
         el.innerHTML = '<div style="color:#fda4af;padding:20px;font-family:monospace;white-space:pre-wrap;max-width:90vw">REJ: ' + (e.reason?.message || e.reason || 'Promise rejected') + '</div>';
       }
     });
   </script>
 
-  <script type="module" src="./app.js?v=29"></script>
-  <script type="module" src="./pos-patch.js?v=29"></script>
+  <script type="module" src="./app.js?v=30"></script>
+  <script type="module" src="./pos-patch.js?v=30"></script>
 </body>
 </html>

@@ -18,7 +18,6 @@ function fmtNum(n) {
   return (Number(n) || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
 
-// Receipt & Sales DateTime format: Dec,29,2026 3:44 PM
 function formatReceiptDateTime(ts) {
   if (!ts) return '—';
   const d = ts.toDate ? ts.toDate() : new Date(ts);
@@ -34,38 +33,26 @@ function formatReceiptDateTime(ts) {
   return `${month},${day},${year} ${hours}:${mins} ${ampm}`;
 }
 
-// ------------------------------------------------------------
 // #1: Stop auto-focus on amount-received so keyboard doesn't pop up
-// ------------------------------------------------------------
 function hookNoAutoKeyboardOnCheckout() {
   const payModal = $('payment-modal');
   const amtInput = $('amount-received');
   if (!payModal || !amtInput) return;
 
   const blurIfAutoFocused = () => {
-    setTimeout(() => {
-      if (document.activeElement === amtInput) amtInput.blur();
-    }, 30);
-    setTimeout(() => {
-      if (document.activeElement === amtInput) amtInput.blur();
-    }, 140);
+    setTimeout(() => { if (document.activeElement === amtInput) amtInput.blur(); }, 30);
+    setTimeout(() => { if (document.activeElement === amtInput) amtInput.blur(); }, 140);
   };
 
   const obs = new MutationObserver(() => {
-    if (payModal.style.display === 'flex' || !payModal.classList.contains('hidden')) {
-      blurIfAutoFocused();
-    }
+    if (payModal.style.display === 'flex' || !payModal.classList.contains('hidden')) blurIfAutoFocused();
   });
   obs.observe(payModal, { attributes: true, attributeFilter: ['style', 'class'] });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'F9') blurIfAutoFocused();
-  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'F9') blurIfAutoFocused(); }, true);
 }
 
-// ------------------------------------------------------------
 // #2: Add Product (1pcs / 1pk / 1card prices) + POS Current Order switcher
-// ------------------------------------------------------------
 function loadUnitPricesMap() {
   try { return JSON.parse(localStorage.getItem(UNIT_PRICES_KEY) || '{}'); }
   catch { return {}; }
@@ -73,7 +60,6 @@ function loadUnitPricesMap() {
 function saveUnitPricesMap(map) {
   localStorage.setItem(UNIT_PRICES_KEY, JSON.stringify(map));
 }
-
 function getProductKey(nameText) {
   return String(nameText || '').trim().toLowerCase();
 }
@@ -111,10 +97,7 @@ function ensureProductModalTierInputs() {
     if (patchPcs && document.activeElement !== patchPcs) patchPcs.value = pcsInput.value;
   });
   patchPcs?.addEventListener('input', () => {
-    if (pcsInput) {
-      pcsInput.value = patchPcs.value;
-      pcsInput.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+    if (pcsInput) { pcsInput.value = patchPcs.value; pcsInput.dispatchEvent(new Event('input', { bubbles: true })); }
   });
 
   const modal = $('product-modal');
@@ -123,8 +106,7 @@ function ensureProductModalTierInputs() {
       if (modal.style.display === 'flex') {
         setTimeout(() => {
           const nameVal = ($('product-name')?.value || '').trim();
-          const map = loadUnitPricesMap();
-          const saved = map[getProductKey(nameVal)] || {};
+          const saved = loadUnitPricesMap()[getProductKey(nameVal)] || {};
           if (patchPcs) patchPcs.value = pcsInput?.value || saved.pcs || '';
           if (patchPk) patchPk.value = saved.pk || $('product-pack-price')?.value || '';
           if (patchCard) patchCard.value = saved.card || '';
@@ -151,9 +133,7 @@ function recalculateCartSummaryFromDom() {
   const cartItems = $('cart-items');
   if (!cartItems) return;
 
-  let subtotal = 0;
-  let totalQty = 0;
-
+  let subtotal = 0, totalQty = 0;
   cartItems.querySelectorAll('.cart-item').forEach((row) => {
     const qtyInput = row.querySelector('[data-action="qty-input"]');
     const sel = row.querySelector('.patch-unit-select');
@@ -172,12 +152,10 @@ function recalculateCartSummaryFromDom() {
   const taxable = subtotal - discount;
   const taxEnabled = !!$('tax-toggle')?.checked;
   const taxRate = parseFloat(($('tax-rate-display')?.textContent || '0').replace(/[^\d.]/g, '')) || 0;
-  const tax = taxEnabled ? taxable * (taxRate / 100) : 0;
-  const total = taxable + tax;
+  const total = taxable + (taxEnabled ? taxable * (taxRate / 100) : 0);
 
   if ($('cart-subtotal')) $('cart-subtotal').textContent = fmtNum(subtotal);
   if ($('cart-discount-display')) $('cart-discount-display').textContent = fmtNum(discount);
-  if ($('cart-tax-display')) $('cart-tax-display').textContent = fmtNum(tax);
   if ($('cart-total')) $('cart-total').textContent = `Ks ${fmtNum(total)}`;
   if ($('payment-total')) $('payment-total').textContent = `Ks ${fmtNum(total)}`;
   if ($('cart-count')) $('cart-count').textContent = String(Math.round(totalQty));
@@ -190,7 +168,6 @@ function hookCartUnitSwitcher() {
   cartItems.dataset.patchedUnits = '1';
 
   const map = loadUnitPricesMap();
-
   const enhanceRows = () => {
     if (cartItems.dataset.updatingUnits) return;
     cartItems.dataset.updatingUnits = '1';
@@ -200,8 +177,7 @@ function hookCartUnitSwitcher() {
         const nameEl = row.querySelector('p.text-sm');
         const subEl = row.querySelector('p.text-xs');
         const qtyInput = row.querySelector('[data-action="qty-input"]');
-        const nameKey = getProductKey(nameEl?.textContent || '');
-        const saved = map[nameKey] || {};
+        const saved = map[getProductKey(nameEl?.textContent || '')] || {};
 
         const baseMatch = (subEl?.textContent || '').match(/([\d,]+)/);
         const pcsPrice = Number(saved.pcs || (baseMatch ? baseMatch[1].replace(/,/g, '') : 0) || 0);
@@ -218,8 +194,7 @@ function hookCartUnitSwitcher() {
         sel.dataset.unitPrice = String(pcsPrice);
 
         const syncRowPrice = () => {
-          const opt = sel.selectedOptions[0];
-          const price = Number(opt?.dataset?.price || pcsPrice || 0);
+          const price = Number(sel.selectedOptions[0]?.dataset?.price || pcsPrice || 0);
           sel.dataset.unitPrice = String(price);
           if (subEl) {
             const q = Math.max(1, parseFloat(qtyInput?.value || '1') || 1);
@@ -248,9 +223,7 @@ function hookCartUnitSwitcher() {
   enhanceRows();
 }
 
-// ------------------------------------------------------------
 // #3: Make "Low Stock" text red in Inventory
-// ------------------------------------------------------------
 function hookInventoryLowStockRed() {
   const tbody = $('inventory-tbody');
   if (!tbody) return;
@@ -263,9 +236,7 @@ function hookInventoryLowStockRed() {
   });
 }
 
-// ------------------------------------------------------------
-// #4: Sales & Reports Date Time -> Receipt format (Dec,29,2026 3:44 PM)
-// ------------------------------------------------------------
+// #4: Sales & Reports Date Time -> Receipt format
 function hookSalesDateTimeFormat() {
   const tbody = $('sales-tbody');
   if (!tbody) return;
@@ -281,9 +252,7 @@ function hookSalesDateTimeFormat() {
   });
 }
 
-// ------------------------------------------------------------
-// Dashboard Low Stock Click + Inventory Barcode Desc Sort + QR + Receipt Polish
-// ------------------------------------------------------------
+// Dashboard Low Stock Click + Inventory Barcode Desc Sort
 function compareBarcodeDesc(a, b) {
   const ba = String(a.barcode || '').trim();
   const bb = String(b.barcode || '').trim();
@@ -347,6 +316,7 @@ function applyInventorySortAndFilter() {
   visible.forEach((tr) => tbody.appendChild(tr));
 }
 
+// QR config + Payment QR box
 function loadLocalQrConfig() {
   try { return JSON.parse(localStorage.getItem(QR_STORAGE_KEY) || '{}'); }
   catch { return {}; }
@@ -422,6 +392,7 @@ function ensurePaymentQrBox() {
   obs.observe(modal, { attributes: true, attributeFilter: ['style'] });
 }
 
+// Receipt polish
 function hookReceiptPolish() {
   const receiptEl = $('receipt-content');
   if (!receiptEl || receiptEl.dataset.patchedReceipt) return;

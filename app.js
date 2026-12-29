@@ -752,6 +752,11 @@ function navigateTo(view) {
   const target = $(`view-${view}`);
   if (target) target.style.display = '';
 
+  if (view !== 'pos') {
+    $('floating-checkout-bar')?.classList.add('hidden');
+    $('floating-checkout-bar')?.classList.remove('flex');
+  }
+
   $$('.nav-link').forEach(btn => {
     btn.classList.toggle('nav-link-active', btn.dataset.nav === view);
   });
@@ -1122,6 +1127,19 @@ function renderCart() {
   if ($('cart-tax-row')) $('cart-tax-row').style.display = taxRate > 0 ? '' : 'none';
 
   const subInfo = computeSubscriptionInfo(state.subscription);
+
+  const itemQtySum = state.cart.reduce((s, i) => s + i.qty, 0);
+  if ($('mobile-cart-badge')) $('mobile-cart-badge').textContent = itemQtySum;
+  const floatingBar = $('floating-checkout-bar');
+  const posVisible = $('view-pos')?.style.display !== 'none';
+  if (floatingBar) {
+    floatingBar.classList.toggle('hidden', !(posVisible && state.cart.length > 0));
+    floatingBar.classList.toggle('flex', posVisible && state.cart.length > 0);
+    if ($('floating-cart-meta')) $('floating-cart-meta').textContent = `${itemQtySum} item${itemQtySum === 1 ? '' : 's'}`;
+    if ($('floating-cart-total')) $('floating-cart-total').textContent = fmtMoney(total);
+    if ($('floating-checkout-btn')) $('floating-checkout-btn').disabled = !subInfo.allowCheckout;
+  }
+
   if ($('checkout-btn')) {
     $('checkout-btn').disabled = state.cart.length === 0 || !subInfo.allowCheckout;
   }
@@ -1231,6 +1249,10 @@ document.addEventListener('keydown', handleGlobalKeydown);
 // PAYMENT & RECEIPT (WITH CREDIT BOOK + PAY NOW INTEGRATION)
 // ============================================================
 $('checkout-btn')?.addEventListener('click', openPaymentModal);
+$('floating-checkout-btn')?.addEventListener('click', openPaymentModal);
+const jumpToCart = () => $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+$('jump-cart-btn')?.addEventListener('click', jumpToCart);
+$('floating-jump-cart-btn')?.addEventListener('click', jumpToCart);
 
 function updateCreditPaymentSummary() {
   const summaryEl = $('payment-credit-summary');

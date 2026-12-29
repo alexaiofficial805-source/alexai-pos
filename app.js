@@ -1,5 +1,5 @@
 // ============================================================
-// ALEXAI MiniMart POS — Application Logic (Firebase v11 modular)
+// Jan7 MiniMart POS — Application Logic (Firebase v11 modular)
 // Multi-tenant aware (tenants/{tenantId}/...) + Subscription Tracker
 // ============================================================
 
@@ -54,7 +54,7 @@ const state = {
   discountType: 'percent',   // 'percent' | 'amount'
   taxEnabled: false,         // UI toggle
   settings: {
-    storeName: 'ALEXAI MiniMart',
+    storeName: 'Jan7 MiniMart',
     address: '',
     phone: '',
     currency: 'Ks',
@@ -756,7 +756,7 @@ function navigateTo(view) {
     btn.classList.toggle('nav-link-active', btn.dataset.nav === view);
   });
 
-  if ($('topbar-title')) $('topbar-title').textContent = VIEW_TITLES[view] || 'ALEXAI MiniMart POS';
+  if ($('topbar-title')) $('topbar-title').textContent = VIEW_TITLES[view] || 'Jan7 MiniMart POS';
 
   $('sidebar')?.classList.add('-translate-x-full');
   if ($('sidebar-backdrop')) $('sidebar-backdrop').style.display = 'none';
@@ -801,7 +801,7 @@ function startSettingsListener() {
     if (snap.exists()) {
       state.settings = { ...state.settings, ...snap.data() };
     }
-    if ($('topbar-store-name')) $('topbar-store-name').textContent = state.settings.storeName || 'ALEXAI MiniMart';
+    if ($('topbar-store-name')) $('topbar-store-name').textContent = state.settings.storeName || 'Jan7 MiniMart';
     if ($('tax-rate-display')) $('tax-rate-display').textContent = `${state.settings.taxRate || 0}%`;
     if ($('tax-toggle')) {
       state.taxEnabled = !!state.settings.taxEnabled;
@@ -1572,7 +1572,7 @@ function renderReceipt(sale) {
   ` : '';
 
   container.innerHTML = `
-    <div class="r-center"><h2>${escapeHtml(s.storeName || 'ALEXAI MiniMart')}</h2>${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}${s.phone ? `<p style="font-size:10px">Tel: ${escapeHtml(s.phone)}</p>` : ''}</div>
+    <div class="r-center"><h2>${escapeHtml(s.storeName || 'Jan7 MiniMart')}</h2>${s.address ? `<p style="font-size:10px">${escapeHtml(s.address)}</p>` : ''}${s.phone ? `<p style="font-size:10px">Tel: ${escapeHtml(s.phone)}</p>` : ''}</div>
     <hr/><div style="font-size:11px"><div><span class="r-bold">Receipt:</span> ${escapeHtml(sale.receiptNo || '—')}</div><div><span class="r-bold">Date:</span> ${fmtDateTime(sale.createdAt)}</div><div><span class="r-bold">Cashier:</span> ${escapeHtml(sale.cashierName || '—')}</div>${sale.creditCustomerName ? `<div><span class="r-bold">Credit To:</span> ${escapeHtml(sale.creditCustomerName)}</div>` : ''}</div>
     <hr/><table><thead><tr><th style="text-align:left">Item</th><th class="r-right">Amount</th></tr></thead><tbody>${itemsHtml}</tbody></table>
     <hr/><div style="font-size:11px">
@@ -1852,7 +1852,7 @@ $('settings-form')?.addEventListener('submit', async (e) => {
   $('settings-save-btn').disabled = true;
   try {
     await setDoc(tenantDoc('settings', 'store'), {
-      storeName: $('store-name').value.trim() || 'ALEXAI MiniMart',
+      storeName: $('store-name').value.trim() || 'Jan7 MiniMart',
       address: $('store-address').value.trim(),
       phone: $('store-phone').value.trim(),
       currency: $('store-currency').value.trim() || 'Ks',

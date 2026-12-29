@@ -695,7 +695,7 @@ function validateCartAgainstStock() {
     const p = state.products.find(x => x.id === item.productId);
     if (!p || (p.stock || 0) <= 0) { changed = true; return false; }
     if (item.qty > p.stock) { item.qty = p.stock; changed = true; }
-    item.stock = p.stock; item.unitPrice = Number(p.sellingPrice) || item.unitPrice;
+    item.stock = p.stock; item.unitPrice = Number(p?.sellingPrice) || item.unitPrice;
     return true;
   });
   if (changed) renderCart();
@@ -886,7 +886,6 @@ function openPaymentModal() {
   state.paymentMethod = 'Cash';
   $('payment-total').textContent = fmtMoney(total);
   $('payment-error').classList.add('hidden');
-  // Auto-fill exact total so user doesn't have to tap Exact
   $('amount-received').value = total;
   updateChangeDue();
   $('payment-credit-fields')?.classList.add('hidden');
@@ -897,7 +896,6 @@ function openPaymentModal() {
   $('payment-cash-fields').style.display = '';
   $('payment-confirm-btn').disabled = false;
   openModal('payment-modal');
-  setTimeout(() => $('amount-received')?.focus(), 80);
 }
 
 $$('#payment-methods .pay-method').forEach(btn => {
@@ -909,7 +907,7 @@ $$('#payment-methods .pay-method').forEach(btn => {
     $('payment-cash-fields').style.display = isCash ? '' : 'none';
     $('payment-credit-fields')?.classList.toggle('hidden', !isCredit);
     renderQrPaymentPanel(state.paymentMethod);
-    if (isCash) { $('amount-received').value = calcTotals().total; updateChangeDue(); $('amount-received').focus(); }
+    if (isCash) { $('amount-received').value = calcTotals().total; updateChangeDue(); }
     else if (isCredit) { populateCreditPaymentSelect(); $('amount-received').value = 0; $('payment-change').textContent = fmtNum(0); }
     else { $('amount-received').value = calcTotals().total; $('payment-change').textContent = fmtNum(0); }
   });
@@ -1009,7 +1007,7 @@ async function completeSaleTransaction(saleData, creditMeta = null) {
 }
 
 // ============================================================
-// RECEIPT RENDERING (4, 5, 6, 7, 9, 10)
+// RECEIPT RENDERING
 // ============================================================
 function renderReceipt(sale) {
   const container = $('receipt-content');
@@ -1018,7 +1016,7 @@ function renderReceipt(sale) {
 
   const itemsHtml = (sale.items || []).map(it => {
     const unit = it.unit || 'pcs';
-    const rawPrice = fmtRawNum(it.unitPrice); // #10: no comma on item price
+    const rawPrice = fmtRawNum(it.unitPrice);
     return `
       <tr>
         <td style="width:46%;padding-right:4px"><div class="r-bold">${escapeHtml(it.name)}</div></td>
@@ -1089,7 +1087,7 @@ $('print-receipt-btn')?.addEventListener('click', () => {
 });
 
 // ============================================================
-// DASHBOARD LOW-STOCK CLICK (#1) & INVENTORY BARCODE SORT (#2) & PACK PRICING (#8)
+// DASHBOARD LOW-STOCK CLICK & INVENTORY BARCODE SORT & PACK PRICING
 // ============================================================
 $('kpi-lowstock-card')?.addEventListener('click', () => {
   state.inventoryLowStockOnly = true;
@@ -1100,7 +1098,7 @@ function syncLowStockFilterBtn() {
   const btn = $('inventory-lowstock-filter-btn');
   if (!btn) return;
   btn.className = state.inventoryLowStockOnly
-    ? 'rounded-xl border border-amber-400 bg-amber-100 px-3.5 py-2 text-xs font-extrabold text-amber-800'
+    ? 'rounded-xl border border-rose-400 bg-rose-100 px-3.5 py-2 text-xs font-extrabold text-rose-700'
     : 'rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50';
   btn.textContent = state.inventoryLowStockOnly ? 'Low Stock Only (ON)' : 'Low Stock Only';
 }
@@ -1146,13 +1144,13 @@ function renderInventory() {
       ? `<div class="text-[11px] font-semibold text-brand-700">1pk (${escapeHtml(p.packSize)}${escapeHtml(p.unit || 'pcs')}) = ${fmtRawNum(p.packPrice)}</div>`
       : '';
     return `
-      <tr class="${low ? 'bg-amber-50' : ''}">
+      <tr class="${low ? 'bg-rose-50/40' : ''}">
         <td class="px-4 py-3 font-mono text-xs font-bold text-slate-700">${escapeHtml(p.barcode || '—')}</td>
-        <td class="px-4 py-3"><p class="font-bold text-slate-800">${escapeHtml(p.name || '—')}</p>${low ? '<span class="mt-0.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-700">Low Stock</span>' : ''}</td>
+        <td class="px-4 py-3"><p class="font-bold text-slate-800">${escapeHtml(p.name || '—')}</p>${low ? '<span class="mt-0.5 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-600">Low Stock</span>' : ''}</td>
         <td class="px-4 py-3 text-slate-600">${escapeHtml(p.category || '—')}</td>
         <td class="px-4 py-3 text-right tabular-nums text-slate-600">${fmtNum(p.costPrice)}</td>
         <td class="px-4 py-3 text-right font-bold tabular-nums text-slate-800">${fmtNum(p.sellingPrice)}</td>
-        <td class="px-4 py-3 text-center"><span class="rounded-md px-2 py-1 text-xs font-bold tabular-nums ${low ? 'bg-amber-100 text-amber-800' : 'bg-emerald-50 text-emerald-700'}">${fmtNum(p.stock)}</span></td>
+        <td class="px-4 py-3 text-center"><span class="rounded-md px-2 py-1 text-xs font-bold tabular-nums ${low ? 'bg-rose-100 text-rose-700' : 'bg-emerald-50 text-emerald-700'}">${fmtNum(p.stock)}</span></td>
         <td class="px-4 py-3 text-slate-600"><div>${escapeHtml(p.unit || 'pcs')}</div>${packInfo}</td>
         <td class="px-4 py-3"><div class="flex justify-end gap-1.5"><button data-action="edit" data-id="${p.id}" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold">Edit</button><button data-action="delete" data-id="${p.id}" class="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-bold text-rose-600">Delete</button></div></td>
       </tr>
@@ -1212,7 +1210,7 @@ async function deleteProduct(id) {
 }
 
 // ============================================================
-// SALES, USERS, SETTINGS (#11), DASHBOARD, SEED, CREDIT BOOK
+// SALES, USERS, SETTINGS, DASHBOARD, SEED, CREDIT BOOK
 // ============================================================
 $('sales-refresh-btn')?.addEventListener('click', loadSales);
 $('export-csv-btn')?.addEventListener('click', exportSalesCsv);
@@ -1244,7 +1242,7 @@ function renderSalesTable(sales) {
   if ($('sales-total-profit')) $('sales-total-profit').textContent = fmtMoney(prof);
   if (sales.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
   empty.classList.add('hidden');
-  tbody.innerHTML = sales.map(s => `<tr><td class="px-4 py-3 font-mono text-xs font-bold">${escapeHtml(s.receiptNo || '—')}</td><td class="px-4 py-3">${fmtDateTime(s.createdAt)}</td><td class="px-4 py-3">${escapeHtml(s.cashierName || '—')}</td><td class="px-4 py-3 text-center">${(s.items || []).reduce((sum, it) => sum + (Number(it.qty) || 0), 0)}</td><td class="px-4 py-3">${escapeHtml(s.paymentMethod || '—')}</td><td class="px-4 py-3 text-right font-extrabold">${fmtMoney(s.total)}</td><td class="px-4 py-3 text-right"><button data-action="view" data-id="${s.id}" class="rounded-lg border px-2.5 py-1.5 text-xs font-bold">Receipt</button></td></tr>`).join('');
+  tbody.innerHTML = sales.map(s => `<tr><td class="px-4 py-3 font-mono text-xs font-bold">${escapeHtml(s.receiptNo || '—')}</td><td class="px-4 py-3">${fmtReceiptDateTime(s.createdAt)}</td><td class="px-4 py-3">${escapeHtml(s.cashierName || '—')}</td><td class="px-4 py-3 text-center">${(s.items || []).reduce((sum, it) => sum + (Number(it.qty) || 0), 0)}</td><td class="px-4 py-3">${escapeHtml(s.paymentMethod || '—')}</td><td class="px-4 py-3 text-right font-extrabold">${fmtMoney(s.total)}</td><td class="px-4 py-3 text-right"><button data-action="view" data-id="${s.id}" class="rounded-lg border px-2.5 py-1.5 text-xs font-bold">Receipt</button></td></tr>`).join('');
   tbody.querySelectorAll('[data-action="view"]').forEach(btn => btn.addEventListener('click', () => reprintSale(btn.dataset.id)));
 }
 
@@ -1258,7 +1256,7 @@ async function reprintSale(saleId) {
 function exportSalesCsv() {
   if (!isAdminRole(state.profile.role) || state.salesCache.length === 0) return;
   const rows = [['Receipt No', 'Date', 'Cashier', 'Payment', 'Subtotal', 'Discount', 'Tax', 'Total'].join(',')];
-  state.salesCache.forEach(s => rows.push([s.receiptNo, fmtDateTime(s.createdAt), s.cashierName, s.paymentMethod, s.subtotal, s.discount, s.tax, s.total].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')));
+  state.salesCache.forEach(s => rows.push([s.receiptNo, fmtReceiptDateTime(s.createdAt), s.cashierName, s.paymentMethod, s.subtotal, s.discount, s.tax, s.total].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')));
   const url = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' }));
   const a = document.createElement('a'); a.href = url; a.download = `alexai-sales-${toLocalIsoDate()}.csv`; a.click(); URL.revokeObjectURL(url);
 }
@@ -1347,7 +1345,7 @@ async function loadDashboard() {
   if ($('top-products-list')) $('top-products-list').innerHTML = top.length === 0 ? '<div class="p-6 text-center text-sm text-slate-400">No sales yet today.</div>' : top.map((p, i) => `<div class="flex items-center gap-3 px-3 py-2.5"><span class="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-100 text-sm font-extrabold text-brand-700">${i + 1}</span><div class="min-w-0 flex-1"><p class="truncate text-sm font-bold">${escapeHtml(p.name)}</p><p class="text-xs text-slate-500">${fmtNum(p.qty)} sold</p></div><p class="text-sm font-extrabold text-emerald-600">${fmtMoney(p.revenue)}</p></div>`).join('');
   const recent = sales.slice(0, 10);
   if ($('recent-sales-list')) {
-    $('recent-sales-list').innerHTML = recent.length === 0 ? '<div class="p-6 text-center text-sm text-slate-400">No transactions yet.</div>' : recent.map(s => `<button data-id="${s.id}" class="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50"><div class="min-w-0 flex-1"><p class="truncate font-mono text-xs font-bold">${escapeHtml(s.receiptNo || '—')}</p><p class="text-xs text-slate-500">${fmtDateTime(s.createdAt)}</p></div><div class="text-right"><p class="text-sm font-extrabold">${fmtMoney(s.total)}</p><p class="text-[10px] font-bold uppercase text-slate-400">${escapeHtml(s.paymentMethod || '')}</p></div></button>`).join('');
+    $('recent-sales-list').innerHTML = recent.length === 0 ? '<div class="p-6 text-center text-sm text-slate-400">No transactions yet.</div>' : recent.map(s => `<button data-id="${s.id}" class="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-slate-50"><div class="min-w-0 flex-1"><p class="truncate font-mono text-xs font-bold">${escapeHtml(s.receiptNo || '—')}</p><p class="text-xs text-slate-500">${fmtReceiptDateTime(s.createdAt)}</p></div><div class="text-right"><p class="text-sm font-extrabold">${fmtMoney(s.total)}</p><p class="text-[10px] font-bold uppercase text-slate-400">${escapeHtml(s.paymentMethod || '')}</p></div></button>`).join('');
     $('recent-sales-list').querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => reprintSale(btn.dataset.id)));
   }
 }
@@ -1404,7 +1402,7 @@ function startCreditEntriesListener(customerId) {
     const tbody = $('credit-entries-tbody'), empty = $('credit-entries-empty'); if (!tbody || !empty) return;
     if (entries.length === 0) { tbody.innerHTML = ''; empty.classList.remove('hidden'); return; }
     empty.classList.add('hidden');
-    tbody.innerHTML = entries.map(e => `<tr><td class="px-4 py-3">${fmtDateTime(e.createdAt)}</td><td class="px-4 py-3 text-right font-bold ${Number(e.delta) >= 0 ? 'text-rose-600' : 'text-emerald-600'}">${Number(e.delta) >= 0 ? '+' : ''}${fmtNum(e.delta)}</td><td class="px-4 py-3 text-right font-extrabold">${fmtNum(e.balanceAfter)}</td><td class="px-4 py-3">${escapeHtml(e.note || '—')}</td><td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(e.createdByName || '—')}</td></tr>`).join('');
+    tbody.innerHTML = entries.map(e => `<tr><td class="px-4 py-3">${fmtReceiptDateTime(e.createdAt)}</td><td class="px-4 py-3 text-right font-bold ${Number(e.delta) >= 0 ? 'text-rose-600' : 'text-emerald-600'}">${Number(e.delta) >= 0 ? '+' : ''}${fmtNum(e.delta)}</td><td class="px-4 py-3 text-right font-extrabold">${fmtNum(e.balanceAfter)}</td><td class="px-4 py-3">${escapeHtml(e.note || '—')}</td><td class="px-4 py-3 text-xs text-slate-500">${escapeHtml(e.createdByName || '—')}</td></tr>`).join('');
   });
 }
 $('credit-search')?.addEventListener('input', renderCreditCustomers);

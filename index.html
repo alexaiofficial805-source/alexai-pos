@@ -40,7 +40,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
   <!-- App styles -->
-  <link rel="stylesheet" href="./styles.css?v=23" />
+  <link rel="stylesheet" href="./styles.css?v=25" />
 </head>
 
 <body class="bg-slate-100 font-sans text-slate-800 antialiased">
@@ -194,10 +194,12 @@
               <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Total Orders</p>
               <p id="kpi-orders" class="mt-2 truncate text-2xl font-extrabold tabular-nums text-slate-800">0</p>
             </div>
-            <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <button id="kpi-lowstock-card" type="button"
+                    class="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-sm transition hover:border-amber-400 hover:bg-amber-50/40">
               <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Low Stock Alerts</p>
-              <p id="kpi-lowstock" class="mt-2 truncate text-2xl font-extrabold tabular-nums text-slate-800">0</p>
-            </div>
+              <p id="kpi-lowstock" class="mt-2 truncate text-2xl font-extrabold tabular-nums text-amber-600">0</p>
+              <p class="mt-1 text-[11px] font-semibold text-amber-700">Tap to view in Inventory →</p>
+            </button>
             <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <p class="text-xs font-bold uppercase tracking-wider text-slate-500">Estimated Profit</p>
               <p id="kpi-profit" class="mt-2 truncate text-2xl font-extrabold tabular-nums text-slate-800">0</p>
@@ -246,7 +248,7 @@
               </div>
             </div>
 
-            <!-- Bottom: Full-width Current Order (clear product names) -->
+            <!-- Bottom: Full-width Current Order -->
             <div id="pos-cart-column" class="min-w-0">
               <div class="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                 <div class="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-4 py-3.5">
@@ -329,7 +331,6 @@
           </div>
 
           <div class="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            <!-- Left: Add & List Customers -->
             <div class="space-y-4 xl:col-span-4">
               <form id="credit-add-customer-form" class="space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <h3 class="text-sm font-extrabold text-slate-800">Add Customer</h3>
@@ -350,7 +351,6 @@
               </div>
             </div>
 
-            <!-- Right: Selected Customer Ledger -->
             <div class="xl:col-span-8">
               <div id="credit-detail-empty" class="rounded-2xl border-2 border-dashed border-slate-300 bg-white/60 p-10 text-center text-sm font-semibold text-slate-500">
                 Select a customer to view ledger or record credit/payment.
@@ -403,7 +403,11 @@
               <h2 class="text-xl font-extrabold text-slate-800">Inventory</h2>
               <p id="inventory-count" class="text-sm text-slate-500">0 products</p>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
+              <button id="inventory-lowstock-filter-btn" type="button"
+                      class="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                Low Stock Only
+              </button>
               <input id="inventory-search" type="text" placeholder="Search inventory…" class="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm" />
               <button id="add-product-btn" class="rounded-xl bg-brand-600 px-4 py-2 text-sm font-bold text-white hover:bg-brand-700">Add Product</button>
             </div>
@@ -414,7 +418,7 @@
                 <tr>
                   <th class="px-4 py-3 text-left">Barcode</th><th class="px-4 py-3 text-left">Name</th><th class="px-4 py-3 text-left">Category</th>
                   <th class="px-4 py-3 text-right">Cost</th><th class="px-4 py-3 text-right">Price</th><th class="px-4 py-3 text-center">Stock</th>
-                  <th class="px-4 py-3 text-left">Unit</th><th class="px-4 py-3 text-right">Actions</th>
+                  <th class="px-4 py-3 text-left">Unit / Pack</th><th class="px-4 py-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody id="inventory-tbody" class="divide-y divide-slate-100"></tbody>
@@ -491,6 +495,29 @@
                 <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Currency</label><input id="store-currency" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
               </div>
               <div><label class="mb-1 block text-xs font-bold uppercase text-slate-500">Receipt Footer</label><input id="store-footer" type="text" class="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm" /></div>
+
+              <div class="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-600">E-Wallet QR &amp; Accounts (KPay / WavePay)</h3>
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label class="mb-1 block text-[11px] font-bold text-slate-600">KPay Account / Phone</label>
+                    <input id="kpay-account" type="text" placeholder="09xxxxxxxxx" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-[11px] font-bold text-slate-600">WavePay Account / Phone</label>
+                    <input id="wave-account" type="text" placeholder="09xxxxxxxxx" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-[11px] font-bold text-slate-600">KPay QR Image URL</label>
+                    <input id="kpay-qr-url" type="url" placeholder="https://..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+                  </div>
+                  <div>
+                    <label class="mb-1 block text-[11px] font-bold text-slate-600">WavePay QR Image URL</label>
+                    <input id="wave-qr-url" type="url" placeholder="https://..." class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+                  </div>
+                </div>
+              </div>
+
               <div class="flex items-center gap-4">
                 <label class="flex items-center gap-2 text-sm font-semibold"><input id="tax-enabled" type="checkbox" class="h-4 w-4" /> Enable Tax</label>
                 <input id="tax-rate" type="number" step="0.1" min="0" class="w-28 rounded-xl border border-slate-300 px-3 py-2 text-sm" />
@@ -524,7 +551,7 @@
 
   <!-- MODALS -->
   <div id="payment-modal" class="fixed inset-0 z-[110] hidden items-center justify-center bg-slate-900/60 p-4">
-    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+    <div class="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl">
       <div class="mb-4 flex items-center justify-between"><h3 class="text-lg font-extrabold">Payment</h3><button id="payment-cancel-x" class="text-slate-400">✕</button></div>
       <p class="mb-3 text-2xl font-extrabold text-brand-600" id="payment-total">0</p>
       <div id="payment-methods" class="mb-4 grid grid-cols-5 gap-1.5">
@@ -544,13 +571,26 @@
         </div>
         <p class="text-sm text-slate-600">Change: <strong id="payment-change">0</strong></p>
       </div>
+
+      <!-- KPay / WavePay QR Panel -->
+      <div id="payment-qr-fields" class="mb-4 hidden rounded-xl border border-sky-200 bg-sky-50/70 p-4 text-center">
+        <p id="payment-qr-title" class="text-xs font-extrabold uppercase tracking-wider text-sky-900">QR Payment</p>
+        <p id="payment-qr-account" class="mt-1 font-mono text-sm font-bold text-slate-800"></p>
+        <p id="payment-qr-amount" class="mt-0.5 text-xs font-bold text-sky-700"></p>
+        <div class="mt-3 flex justify-center">
+          <img id="payment-qr-image" alt="Payment QR" class="hidden h-44 w-44 rounded-xl border border-slate-200 bg-white object-contain p-2 shadow-sm" />
+          <div id="payment-qr-placeholder" class="hidden rounded-xl border border-dashed border-sky-300 bg-white px-4 py-6 text-xs text-slate-500">
+            QR image not set. Add it in <strong>Settings → E-Wallet QR &amp; Accounts</strong>.
+          </div>
+        </div>
+      </div>
+
       <div id="payment-credit-fields" class="mb-4 hidden space-y-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
         <label for="payment-credit-customer" class="block text-xs font-bold uppercase text-amber-800">Credit Customer</label>
         <select id="payment-credit-customer" class="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800">
           <option value="">Select customer…</option>
         </select>
 
-        <!-- Combined Credit Summary + Pay Now -->
         <div id="payment-credit-summary" class="hidden space-y-1.5 rounded-xl border border-amber-200 bg-white p-3 text-xs text-slate-700">
           <div class="flex justify-between">
             <span>အကြွေးဟောင်း (Previous Credit)</span>
@@ -606,16 +646,20 @@
     <form id="product-form" class="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-2xl">
       <div class="flex items-center justify-between"><h3 id="product-modal-title" class="text-lg font-extrabold">Add Product</h3><button type="button" id="product-close-x" class="text-slate-400">✕</button></div>
       <input id="product-id" type="hidden" />
-      <input id="product-barcode" type="text" placeholder="Barcode" class="w-full rounded-xl border px-3 py-2 text-sm" />
+      <input id="product-barcode" type="text" placeholder="Barcode (e.g. 1001)" class="w-full rounded-xl border px-3 py-2 text-sm" />
       <input id="product-name" type="text" placeholder="Product Name" class="w-full rounded-xl border px-3 py-2 text-sm" />
       <select id="product-category" class="w-full rounded-xl border px-3 py-2 text-sm"><option>Drinks</option><option>Snacks</option><option>Groceries</option><option>Household</option></select>
       <div class="grid grid-cols-2 gap-2">
-        <input id="product-cost" type="number" placeholder="Cost Price" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="product-price" type="number" placeholder="Selling Price" class="rounded-xl border px-3 py-2 text-sm" />
-        <input id="product-stock" type="number" placeholder="Stock" class="rounded-xl border px-3 py-2 text-sm" />
+        <input id="product-cost" type="number" placeholder="Cost Price (1pcs)" class="rounded-xl border px-3 py-2 text-sm" />
+        <input id="product-price" type="number" placeholder="Selling Price (1pcs)" class="rounded-xl border px-3 py-2 text-sm" />
+        <input id="product-stock" type="number" placeholder="Stock (pcs)" class="rounded-xl border px-3 py-2 text-sm" />
         <input id="product-threshold" type="number" placeholder="Low Stock Alert" class="rounded-xl border px-3 py-2 text-sm" />
       </div>
-      <input id="product-unit" type="text" placeholder="Unit (pcs, bottle)" class="w-full rounded-xl border px-3 py-2 text-sm" />
+      <div class="grid grid-cols-3 gap-2">
+        <input id="product-unit" type="text" placeholder="Unit (pcs)" class="rounded-xl border px-3 py-2 text-sm" />
+        <input id="product-pack-size" type="number" min="0" placeholder="Pack qty (e.g. 10)" class="rounded-xl border px-3 py-2 text-sm" />
+        <input id="product-pack-price" type="number" min="0" placeholder="Pack price (Ks)" class="rounded-xl border px-3 py-2 text-sm" />
+      </div>
       <div id="product-error" class="hidden rounded-xl bg-rose-50 p-2.5 text-xs font-semibold text-rose-700"></div>
       <div class="flex justify-end gap-2">
         <button type="button" id="product-cancel-btn" class="rounded-xl border px-4 py-2 text-sm font-bold">Cancel</button>
@@ -701,6 +745,6 @@
     });
   </script>
 
-  <script type="module" src="./app.js?v=23"></script>
+  <script type="module" src="./app.js?v=25"></script>
 </body>
 </html>

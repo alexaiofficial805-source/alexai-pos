@@ -1,5 +1,5 @@
 // ============================================================
-// Jan7 MiniMart POS — Patch v27 (Features #1-#11 + 4 New Items)
+// Jan7 MiniMart POS — Patch v28 (Safe, Non-Looping)
 // ============================================================
 
 const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -33,11 +33,20 @@ function formatReceiptDateTime(ts) {
   return `${month},${day},${year} ${hours}:${mins} ${ampm}`;
 }
 
+function compareBarcodeDesc(a, b) {
+  const ba = String(a.barcode || '').trim();
+  const bb = String(b.barcode || '').trim();
+  const na = Number(ba), nb = Number(bb);
+  if (ba && bb && !Number.isNaN(na) && !Number.isNaN(nb) && /^\d+$/.test(ba) && /^\d+$/.test(bb)) return nb - na;
+  return bb.localeCompare(ba, undefined, { numeric: true });
+}
+
 // #1: Stop auto-focus on amount-received so keyboard doesn't pop up
 function hookNoAutoKeyboardOnCheckout() {
   const payModal = $('payment-modal');
   const amtInput = $('amount-received');
-  if (!payModal || !amtInput) return;
+  if (!payModal || !amtInput || payModal.dataset.patchedKeyboard) return;
+  payModal.dataset.patchedKeyboard = '1';
 
   const blurIfAutoFocused = () => {
     setTimeout(() => { if (document.activeElement === amtInput) amtInput.blur(); }, 30);
@@ -168,6 +177,8 @@ function hookCartUnitSwitcher() {
   cartItems.dataset.patchedUnits = '1';
 
   const map = loadUnitPricesMap();
+  let timer = null;
+
   const enhanceRows = () => {
     if (cartItems.dataset.updatingUnits) return;
     cartItems.dataset.updatingUnits = '1';
@@ -218,49 +229,93 @@ function hookCartUnitSwitcher() {
     }
   };
 
-  const obs = new MutationObserver(enhanceRows);
-  obs.observe(cartItems, { childList: true, subtree: true });
+  const obs = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(enhanceRows, 30);
+  });
+  obs.observe(cartItems, { childList: true });
   enhanceRows();
 }
 
-// #3: Make "Low Stock" text red in Inventory
-function hookInventoryLowStockRed() {
+// #3 & #4: Targeted tbody observers (NO body loop!)
+function polishInventoryTbody() {
   const tbody = $('inventory-tbody');
-  if (!tbody) return;
-  tbody.querySelectorAll('tr').forEach((tr) => {
-    tr.querySelectorAll('span').forEach((sp) => {
-      if (/low\s*stock/i.test(sp.textContent || '')) {
-        sp.className = 'mt-0.5 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-600';
+  if (!tbody || tbody.dataset.updating) return;
+  tbody.dataset.updating = '1';
+  try {
+    tbody.querySelectorAll('tr').forEach((tr) => {
+      tr.querySelectorAll('span').forEach((sp) => {
+        if (/low\s*stock/i.test(sp.textContent || '')) {
+          sp.className = 'mt-0.5 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-600';
+        }
+      });
+    });
+
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    if (!rows.length) return;
+    const searchTerm = ($('inventory-search')?.value || '').trim().toLowerCase();
+    const visible = rows.filter((tr) => {
+      const isLow = /low\s*stock/i.test(tr.textContent || '');
+      if (window.__posLowStockFilter && !isLow) { tr.style.display = 'none'; return false; }
+      if (searchTerm && !(tr.textContent || '').toLowerCase().includes(searchTerm)) { tr.style.display = 'none'; return false; }
+      tr.style.display = '';
+      return true;
+    });
+    visible.sort((a, b) => compareBarcodeDesc({ barcode: a.cells?.[0]?.textContent }, { barcode: b.cells?.[0]?.textContent }));
+    const frag = document.createDocumentFragment();
+    visible.forEach((tr) => frag.appendChild(tr));
+    rows.forEach((tr) => { if (!visible.includes(tr)) frag.appendChild(tr); });
+    tbody.appendChild(frag);
+  } finally {
+    delete tbody.dataset.updating;
+  }
+}
+
+function hookInventoryObserver() {
+  const tbody = $('inventory-tbody');
+  if (!tbody || tbody.dataset.patchedInv) return;
+  tbody.dataset.patchedInv = '1';
+  let timer = null;
+  const obs = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(polishInventoryTbody, 30);
+  });
+  obs.observe(tbody, { childList: true });
+}
+
+function polishSalesTbody() {
+  const tbody = $('sales-tbody');
+  if (!tbody || tbody.dataset.updating) return;
+  tbody.dataset.updating = '1';
+  try {
+    tbody.querySelectorAll('tr').forEach((tr) => {
+      const cell = tr.cells?.[1];
+      if (!cell) return;
+      const raw = (cell.textContent || '').trim();
+      const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})$/);
+      if (m) {
+        const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+        cell.textContent = formatReceiptDateTime(d);
       }
     });
-  });
+  } finally {
+    delete tbody.dataset.updating;
+  }
 }
 
-// #4: Sales & Reports Date Time -> Receipt format
-function hookSalesDateTimeFormat() {
+function hookSalesObserver() {
   const tbody = $('sales-tbody');
-  if (!tbody) return;
-  tbody.querySelectorAll('tr').forEach((tr) => {
-    const cell = tr.cells?.[1];
-    if (!cell) return;
-    const raw = (cell.textContent || '').trim();
-    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})$/);
-    if (m) {
-      const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
-      cell.textContent = formatReceiptDateTime(d);
-    }
+  if (!tbody || tbody.dataset.patchedSales) return;
+  tbody.dataset.patchedSales = '1';
+  let timer = null;
+  const obs = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(polishSalesTbody, 30);
   });
+  obs.observe(tbody, { childList: true });
 }
 
-// Dashboard Low Stock Click + Inventory Barcode Desc Sort
-function compareBarcodeDesc(a, b) {
-  const ba = String(a.barcode || '').trim();
-  const bb = String(b.barcode || '').trim();
-  const na = Number(ba), nb = Number(bb);
-  if (ba && bb && !Number.isNaN(na) && !Number.isNaN(nb) && /^\d+$/.test(ba) && /^\d+$/.test(bb)) return nb - na;
-  return bb.localeCompare(ba, undefined, { numeric: true });
-}
-
+// Dashboard Low Stock click
 function hookDashboardLowStock() {
   const card = $('kpi-lowstock-card');
   if (!card || card.dataset.patchedLowStock) return;
@@ -269,51 +324,8 @@ function hookDashboardLowStock() {
   card.addEventListener('click', () => {
     window.__posLowStockFilter = true;
     document.querySelector('[data-nav="inventory"]')?.click();
-    setTimeout(() => applyInventorySortAndFilter(), 120);
+    setTimeout(() => polishInventoryTbody(), 150);
   });
-}
-
-function ensureInventoryFilterButton() {
-  const invSection = $('view-inventory');
-  if (!invSection || $('patch-lowstock-btn')) return;
-  const headerArea = invSection.querySelector('.flex.flex-wrap');
-  if (!headerArea) return;
-  const btn = document.createElement('button');
-  btn.id = 'patch-lowstock-btn';
-  btn.type = 'button';
-  btn.textContent = 'Low Stock Only';
-  btn.className = 'rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50';
-  btn.addEventListener('click', () => {
-    window.__posLowStockFilter = !window.__posLowStockFilter;
-    applyInventorySortAndFilter();
-  });
-  headerArea.prepend(btn);
-}
-
-function applyInventorySortAndFilter() {
-  ensureInventoryFilterButton();
-  hookInventoryLowStockRed();
-  const tbody = $('inventory-tbody');
-  if (!tbody) return;
-  const btn = $('patch-lowstock-btn');
-  if (btn) {
-    btn.className = window.__posLowStockFilter
-      ? 'rounded-xl border border-rose-400 bg-rose-100 px-3.5 py-2 text-xs font-extrabold text-rose-700'
-      : 'rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50';
-    btn.textContent = window.__posLowStockFilter ? 'Low Stock Only (ON)' : 'Low Stock Only';
-  }
-  const rows = Array.from(tbody.querySelectorAll('tr'));
-  if (!rows.length) return;
-  const searchTerm = ($('inventory-search')?.value || '').trim().toLowerCase();
-  const visible = rows.filter((tr) => {
-    const isLow = /low\s*stock/i.test(tr.textContent || '');
-    if (window.__posLowStockFilter && !isLow) { tr.style.display = 'none'; return false; }
-    if (searchTerm && !(tr.textContent || '').toLowerCase().includes(searchTerm)) { tr.style.display = 'none'; return false; }
-    tr.style.display = '';
-    return true;
-  });
-  visible.sort((a, b) => compareBarcodeDesc({ barcode: a.cells?.[0]?.textContent }, { barcode: b.cells?.[0]?.textContent }));
-  visible.forEach((tr) => tbody.appendChild(tr));
 }
 
 // QR config + Payment QR box
@@ -392,68 +404,63 @@ function ensurePaymentQrBox() {
   obs.observe(modal, { attributes: true, attributeFilter: ['style'] });
 }
 
-// Receipt polish
+// Receipt polish (single non-recursive pass)
 function hookReceiptPolish() {
   const receiptEl = $('receipt-content');
   if (!receiptEl || receiptEl.dataset.patchedReceipt) return;
   receiptEl.dataset.patchedReceipt = '1';
+  let timer = null;
   const obs = new MutationObserver(() => {
-    if (receiptEl.dataset.applying) return;
-    receiptEl.dataset.applying = '1';
-    try {
-      if (receiptEl.firstElementChild) receiptEl.firstElementChild.style.textAlign = 'center';
-      const divs = Array.from(receiptEl.querySelectorAll('div'));
-      const footerDiv = divs.find((d) => /thank you/i.test(d.textContent || ''));
-      if (footerDiv) footerDiv.style.textAlign = 'center';
-      divs.forEach((d) => {
-        const txt = d.textContent || '';
-        const m = txt.match(/\b(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})\b/);
-        if (m) d.textContent = txt.replace(m[0], formatReceiptDateTime(new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])));
-      });
-      const table = receiptEl.querySelector('table');
-      if (table) {
-        const ths = Array.from(table.querySelectorAll('th'));
-        if (ths[0]) ths[0].style.textAlign = 'left';
-        if (ths[1]) ths[1].style.textAlign = 'center';
-        if (ths[2]) ths[2].style.textAlign = 'right';
-        table.querySelectorAll('tbody tr').forEach((tr) => {
-          const cells = Array.from(tr.cells || []);
-          if (cells[0]) cells[0].style.textAlign = 'left';
-          if (cells[1]) { cells[1].style.textAlign = 'center'; cells[1].textContent = (cells[1].textContent || '').replace(/(\d+),(\d+)/g, '$1$2'); }
-          if (cells[2]) { cells[2].style.textAlign = 'right'; cells[2].style.fontWeight = '700'; }
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (receiptEl.dataset.applying) return;
+      receiptEl.dataset.applying = '1';
+      try {
+        if (receiptEl.firstElementChild) receiptEl.firstElementChild.style.textAlign = 'center';
+        const divs = Array.from(receiptEl.querySelectorAll('div'));
+        const footerDiv = divs.find((d) => /thank you/i.test(d.textContent || ''));
+        if (footerDiv) footerDiv.style.textAlign = 'center';
+        divs.forEach((d) => {
+          const txt = d.textContent || '';
+          const m = txt.match(/\b(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})\b/);
+          if (m) d.textContent = txt.replace(m[0], formatReceiptDateTime(new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])));
         });
+        const table = receiptEl.querySelector('table');
+        if (table) {
+          const ths = Array.from(table.querySelectorAll('th'));
+          if (ths[0]) ths[0].style.textAlign = 'left';
+          if (ths[1]) ths[1].style.textAlign = 'center';
+          if (ths[2]) ths[2].style.textAlign = 'right';
+          table.querySelectorAll('tbody tr').forEach((tr) => {
+            const cells = Array.from(tr.cells || []);
+            if (cells[0]) cells[0].style.textAlign = 'left';
+            if (cells[1]) { cells[1].style.textAlign = 'center'; cells[1].textContent = (cells[1].textContent || '').replace(/(\d+),(\d+)/g, '$1$2'); }
+            if (cells[2]) { cells[2].style.textAlign = 'right'; cells[2].style.fontWeight = '700'; }
+          });
+        }
+      } finally {
+        delete receiptEl.dataset.applying;
       }
-    } finally {
-      delete receiptEl.dataset.applying;
-    }
+    }, 30);
   });
-  obs.observe(receiptEl, { childList: true, subtree: true });
+  obs.observe(receiptEl, { childList: true });
 }
 
-const bootObs = new MutationObserver(() => {
+// One-time init + targeted observers (no body MutationObserver!)
+function initPatchOnce() {
   hookNoAutoKeyboardOnCheckout();
   ensureProductModalTierInputs();
   hookCartUnitSwitcher();
   hookDashboardLowStock();
-  ensureInventoryFilterButton();
-  hookInventoryLowStockRed();
-  hookSalesDateTimeFormat();
+  hookInventoryObserver();
+  hookSalesObserver();
   ensureSettingsQrInputs();
   ensurePaymentQrBox();
   hookReceiptPolish();
-  if ($('inventory-tbody')?.children.length) applyInventorySortAndFilter();
-});
-bootObs.observe(document.body, { childList: true, subtree: true });
+}
 
 window.addEventListener('DOMContentLoaded', () => {
-  hookNoAutoKeyboardOnCheckout();
-  ensureProductModalTierInputs();
-  hookCartUnitSwitcher();
-  hookDashboardLowStock();
-  ensureInventoryFilterButton();
-  hookInventoryLowStockRed();
-  hookSalesDateTimeFormat();
-  ensureSettingsQrInputs();
-  ensurePaymentQrBox();
-  hookReceiptPolish();
+  initPatchOnce();
+  setTimeout(initPatchOnce, 500);
+  setTimeout(initPatchOnce, 1500);
 });

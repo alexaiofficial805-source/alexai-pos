@@ -37,6 +37,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.1/firebas
 // ============================================================
 // GLOBAL STATE
 // ============================================================
+const POS_INITIAL_LIMIT = 9;
+
 const state = {
   authUser: null,            // Firebase Auth user
   profile: null,             // users/{uid} document data + uid
@@ -53,6 +55,7 @@ const state = {
   cart: [],                  // current order items
   discountType: 'percent',   // 'percent' | 'amount'
   taxEnabled: false,         // UI toggle
+  posExpanded: false,        // See More / See Less state for product grid
   settings: {
     storeName: 'Jan7 MiniMart',
     address: '',
@@ -462,6 +465,9 @@ function renderSubscriptionUI() {
     checkoutBtn.disabled = state.cart.length === 0 || !info.allowCheckout;
     checkoutBtn.title = info.allowCheckout ? '' : 'Subscription expired';
   }
+  if ($('floating-checkout-btn')) {
+    $('floating-checkout-btn').disabled = state.cart.length === 0 || !info.allowCheckout;
+  }
 }
 
 function openSubscriptionModal() {
@@ -629,7 +635,10 @@ onAuthStateChanged(auth, async (user) => {
       state.selectedCreditCustomerId = null;
       state.cart = [];
       state.products = [];
+      state.posExpanded = false;
       $('subscription-banner')?.classList.add('hidden');
+      $('floating-checkout-bar')?.classList.add('hidden');
+      $('floating-checkout-bar')?.classList.remove('flex');
       if ($('subscription-lock-screen')) $('subscription-lock-screen').style.display = 'none';
       if ($('app-shell')) $('app-shell').style.display = 'none';
       if ($('login-screen')) $('login-screen').style.display = 'flex';
@@ -752,16 +761,16 @@ function navigateTo(view) {
   const target = $(`view-${view}`);
   if (target) target.style.display = '';
 
-  if (view !== 'pos') {
-    $('floating-checkout-bar')?.classList.add('hidden');
-    $('floating-checkout-bar')?.classList.remove('flex');
-  }
-
   $$('.nav-link').forEach(btn => {
     btn.classList.toggle('nav-link-active', btn.dataset.nav === view);
   });
 
   if ($('topbar-title')) $('topbar-title').textContent = VIEW_TITLES[view] || 'Jan7 MiniMart POS';
+
+  if (view !== 'pos') {
+    $('floating-checkout-bar')?.classList.add('hidden');
+    $('floating-checkout-bar')?.classList.remove('flex');
+  }
 
   $('sidebar')?.classList.add('-translate-x-full');
   if ($('sidebar-backdrop')) $('sidebar-backdrop').style.display = 'none';
@@ -841,7 +850,7 @@ function startProductsListener() {
 }
 
 // ============================================================
-// POS: CATEGORIES & PRODUCT GRID
+// POS: CATEGORIES & PRODUCT GRID (9 ITEMS + SEE MORE / SEE LESS)
 // ============================================================
 const CATEGORIES = ['All', 'Drinks', 'Snacks', 'Groceries', 'Household'];
 
@@ -855,6 +864,7 @@ function renderCategoryPills() {
     btn.textContent = cat;
     btn.addEventListener('click', () => {
       state.selectedCategory = cat;
+      state.posExpanded = false;
       renderCategoryPills();
       renderProductGrid();
     });
@@ -865,7 +875,10 @@ function renderCategoryPills() {
 function renderProductGrid() {
   const grid = $('product-grid');
   const empty = $('product-grid-empty');
+  const seeMoreWrap = $('pos-see-more-wrap');
+  const seeMoreBtn = $('pos-see-more-btn');
   if (!grid || !empty) return;
+
   const search = ($('pos-search')?.value || '').trim().toLowerCase();
 
   const filtered = state.products.filter(p => {
@@ -879,11 +892,16 @@ function renderProductGrid() {
 
   if (filtered.length === 0) {
     empty.classList.remove('hidden');
+    seeMoreWrap?.classList.add('hidden');
     return;
   }
   empty.classList.add('hidden');
 
-  filtered.forEach(p => {
+  const isSearching = search.length > 0;
+  const shouldLimit = !isSearching && !state.posExpanded && filtered.length > POS_INITIAL_LIMIT;
+  const visible = shouldLimit ? filtered.slice(0, POS_INITIAL_LIMIT) : filtered;
+
+  visible.forEach(p => {
     const inStock = (p.stock || 0) > 0;
     const lowStock = inStock && (p.stock || 0) <= (p.lowStockThreshold || 10);
     const card = document.createElement('button');
@@ -905,7 +923,24 @@ function renderProductGrid() {
     card.addEventListener('click', () => addToCart(p));
     grid.appendChild(card);
   });
+
+  if (seeMoreWrap && seeMoreBtn) {
+    if (!isSearching && filtered.length > POS_INITIAL_LIMIT) {
+      seeMoreWrap.classList.remove('hidden');
+      const hiddenCount = filtered.length - POS_INITIAL_LIMIT;
+      seeMoreBtn.textContent = state.posExpanded
+        ? 'See Less'
+        : `See More (${hiddenCount} more)`;
+    } else {
+      seeMoreWrap.classList.add('hidden');
+    }
+  }
 }
+
+$('pos-see-more-btn')?.addEventListener('click', () => {
+  state.posExpanded = !state.posExpanded;
+  renderProductGrid();
+});
 
 $('pos-search')?.addEventListener('input', () => {
   $('pos-search-clear')?.classList.toggle('hidden', !$('pos-search').value);
@@ -1068,7 +1103,9 @@ function renderCart() {
   const countBadge = $('cart-count');
   if (!container || !empty || !countBadge) return;
 
-  countBadge.textContent = state.cart.reduce((s, i) => s + i.qty, 0);
+  const itemQtySum = state.cart.reduce((s, i) => s + i.qty, 0);
+  countBadge.textContent = itemQtySum;
+  if ($('mobile-cart-badge')) $('mobile-cart-badge').textContent = itemQtySum;
 
   if (state.cart.length === 0) {
     container.innerHTML = '';
@@ -1095,7 +1132,7 @@ function renderCart() {
             <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
           </button>
         </div>
-        <div class="w-20 shrink-0 text-right text-sm font-extrabold tabular-nums text-slate-800">
+        <div class="w-24 shrink-0 text-right text-sm font-extrabold tabular-nums text-slate-800">
           ${fmtMoney(item.unitPrice * item.qty)}
         </div>
       </div>
@@ -1127,23 +1164,29 @@ function renderCart() {
   if ($('cart-tax-row')) $('cart-tax-row').style.display = taxRate > 0 ? '' : 'none';
 
   const subInfo = computeSubscriptionInfo(state.subscription);
+  if ($('checkout-btn')) {
+    $('checkout-btn').disabled = state.cart.length === 0 || !subInfo.allowCheckout;
+  }
 
-  const itemQtySum = state.cart.reduce((s, i) => s + i.qty, 0);
-  if ($('mobile-cart-badge')) $('mobile-cart-badge').textContent = itemQtySum;
   const floatingBar = $('floating-checkout-bar');
   const posVisible = $('view-pos')?.style.display !== 'none';
   if (floatingBar) {
-    floatingBar.classList.toggle('hidden', !(posVisible && state.cart.length > 0));
-    floatingBar.classList.toggle('flex', posVisible && state.cart.length > 0);
+    const show = posVisible && state.cart.length > 0;
+    floatingBar.classList.toggle('hidden', !show);
+    floatingBar.classList.toggle('flex', show);
     if ($('floating-cart-meta')) $('floating-cart-meta').textContent = `${itemQtySum} item${itemQtySum === 1 ? '' : 's'}`;
     if ($('floating-cart-total')) $('floating-cart-total').textContent = fmtMoney(total);
     if ($('floating-checkout-btn')) $('floating-checkout-btn').disabled = !subInfo.allowCheckout;
   }
-
-  if ($('checkout-btn')) {
-    $('checkout-btn').disabled = state.cart.length === 0 || !subInfo.allowCheckout;
-  }
 }
+
+$('floating-checkout-btn')?.addEventListener('click', openPaymentModal);
+$('floating-jump-cart-btn')?.addEventListener('click', () => {
+  $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+$('jump-cart-btn')?.addEventListener('click', () => {
+  $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 
 $('discount-type')?.addEventListener('change', (e) => { state.discountType = e.target.value; renderCart(); });
 $('discount-input')?.addEventListener('input', renderCart);
@@ -1249,10 +1292,6 @@ document.addEventListener('keydown', handleGlobalKeydown);
 // PAYMENT & RECEIPT (WITH CREDIT BOOK + PAY NOW INTEGRATION)
 // ============================================================
 $('checkout-btn')?.addEventListener('click', openPaymentModal);
-$('floating-checkout-btn')?.addEventListener('click', openPaymentModal);
-const jumpToCart = () => $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-$('jump-cart-btn')?.addEventListener('click', jumpToCart);
-$('floating-jump-cart-btn')?.addEventListener('click', jumpToCart);
 
 function updateCreditPaymentSummary() {
   const summaryEl = $('payment-credit-summary');

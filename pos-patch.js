@@ -238,12 +238,36 @@ function hookCartUnitSwitcher() {
 }
 
 // #3 & #4: Targeted tbody observers (NO body loop!)
+function syncLowStockFilterStateFromBtn() {
+  const btn = $('inventory-lowstock-filter-btn');
+  if (!btn) return Boolean(window.__posLowStockFilter);
+  const txt = (btn.textContent || '').toLowerCase();
+  const aria = btn.getAttribute('aria-pressed');
+  const isOn =
+    aria === 'true' ||
+    btn.dataset.active === '1' ||
+    /\bon\b/.test(txt) ||
+    btn.classList.contains('active') ||
+    btn.classList.contains('bg-rose-50') ||
+    btn.classList.contains('border-rose-300');
+  window.__posLowStockFilter = isOn;
+  return isOn;
+}
+
 function polishInventoryTbody() {
   const tbody = $('inventory-tbody');
-  if (!tbody || tbody.dataset.updating) return;
+  if (!tbody || tbody.dataset.updating === '1') return;
   tbody.dataset.updating = '1';
+
   try {
-    tbody.querySelectorAll('tr').forEach((tr) => {
+    const isLowStockOnly = syncLowStockFilterStateFromBtn();
+    const searchTerm = ($('inventory-search')?.value || '').trim().toLowerCase();
+
+    const rows = Array.from(tbody.querySelectorAll('tr'));
+    if (!rows.length) return;
+
+    // 1) Low stock badge styling (safe)
+    rows.forEach((tr) => {
       tr.querySelectorAll('span').forEach((sp) => {
         if (/low\s*stock/i.test(sp.textContent || '')) {
           sp.className = 'mt-0.5 inline-block rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-600';
@@ -251,20 +275,36 @@ function polishInventoryTbody() {
       });
     });
 
-    const rows = Array.from(tbody.querySelectorAll('tr'));
-    if (!rows.length) return;
-    const searchTerm = ($('inventory-search')?.value || '').trim().toLowerCase();
-    const visible = rows.filter((tr) => {
-      const isLow = /low\s*stock/i.test(tr.textContent || '');
-      if (window.__posLowStockFilter && !isLow) { tr.style.display = 'none'; return false; }
-      if (searchTerm && !(tr.textContent || '').toLowerCase().includes(searchTerm)) { tr.style.display = 'none'; return false; }
-      tr.style.display = '';
-      return true;
+    // 2) Filter + sort (always unhide first when OFF)
+    const matched = [];
+    const hidden = [];
+
+    rows.forEach((tr) => {
+      const text = (tr.textContent || '').toLowerCase();
+      const isLow = /low\s*stock/.test(text);
+
+      const passLow = !isLowStockOnly || isLow;
+      const passSearch = !searchTerm || text.includes(searchTerm);
+
+      if (passLow && passSearch) {
+        tr.style.removeProperty('display');
+        matched.push(tr);
+      } else {
+        tr.style.display = 'none';
+        hidden.push(tr);
+      }
     });
-    visible.sort((a, b) => compareBarcodeDesc({ barcode: a.cells?.[0]?.textContent }, { barcode: b.cells?.[0]?.textContent }));
+
+    matched.sort((a, b) =>
+      compareBarcodeDesc(
+        { barcode: a.cells?.[0]?.textContent },
+        { barcode: b.cells?.[0]?.textContent }
+      )
+    );
+
     const frag = document.createDocumentFragment();
-    visible.forEach((tr) => frag.appendChild(tr));
-    rows.forEach((tr) => { if (!visible.includes(tr)) frag.appendChild(tr); });
+    matched.forEach((tr) => frag.appendChild(tr));
+    hidden.forEach((tr) => frag.appendChild(tr));
     tbody.appendChild(frag);
   } finally {
     delete tbody.dataset.updating;
@@ -273,12 +313,35 @@ function polishInventoryTbody() {
 
 function hookInventoryObserver() {
   const tbody = $('inventory-tbody');
+  const btn = $('inventory-lowstock-filter-btn');
+  const search = $('inventory-search');
+
+  if (btn && !btn.dataset.patchedLowBtn) {
+    btn.dataset.patchedLowBtn = '1';
+    btn.addEventListener('click', () => {
+      // Toggle fallback if app.js doesn't flip state immediately
+      setTimeout(() => {
+        syncLowStockFilterStateFromBtn();
+        polishInventoryTbody();
+      }, 40);
+    });
+  }
+
+  if (search && !search.dataset.patchedInvSearch) {
+    search.dataset.patchedInvSearch = '1';
+    search.addEventListener('input', () => {
+      setTimeout(polishInventoryTbody, 30);
+    });
+  }
+
   if (!tbody || tbody.dataset.patchedInv) return;
   tbody.dataset.patchedInv = '1';
+
   let timer = null;
   const obs = new MutationObserver(() => {
+    if (tbody.dataset.updating === '1') return;
     clearTimeout(timer);
-    timer = setTimeout(polishInventoryTbody, 30);
+    timer = setTimeout(polishInventoryTbody, 50);
   });
   obs.observe(tbody, { childList: true });
 }

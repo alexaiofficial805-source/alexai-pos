@@ -1181,12 +1181,9 @@ function renderCart() {
 }
 
 $('floating-checkout-btn')?.addEventListener('click', openPaymentModal);
-$('floating-jump-cart-btn')?.addEventListener('click', () => {
-  $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-});
-$('jump-cart-btn')?.addEventListener('click', () => {
-  $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-});
+const jumpToCart = () => $('pos-cart-column')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+$('jump-cart-btn')?.addEventListener('click', jumpToCart);
+$('floating-jump-cart-btn')?.addEventListener('click', jumpToCart);
 
 $('discount-type')?.addEventListener('change', (e) => { state.discountType = e.target.value; renderCart(); });
 $('discount-input')?.addEventListener('input', renderCart);

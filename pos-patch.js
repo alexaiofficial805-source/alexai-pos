@@ -401,6 +401,8 @@ function saveLocalQrConfig(cfg) {
 }
 
 function ensureSettingsQrInputs() {
+  // Native QR settings already exist in index.html — don't add a duplicate box.
+  if ($('kpay-account') || $('wave-account')) return;
   const form = $('settings-form');
   if (!form || $('patch-qr-box')) return;
   const cfg = loadLocalQrConfig();
@@ -429,6 +431,8 @@ function ensureSettingsQrInputs() {
 }
 
 function ensurePaymentQrBox() {
+  // Native payment QR panel already exists in index.html — don't add a duplicate.
+  if ($('payment-qr-fields')) return;
   const modal = $('payment-modal');
   const methodsWrap = $('payment-methods');
   if (!modal || !methodsWrap || $('patch-payment-qr')) return;
